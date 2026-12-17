@@ -16,6 +16,7 @@ Assets/              Unity 资源（脚本、场景、编辑器扩展）
 Packages/            包依赖清单（manifest.json）
 ProjectSettings/     Unity 工程设置
 .gitignore           忽略 Library/Temp/Logs/UserSettings 等本机缓存
+AGENTS.md            项目约定（AI 协作前必读）
 ```
 
 ## 打开方式
@@ -28,8 +29,9 @@ Unity Hub → Projects → Add → 选择本目录（或在 `F:\Projects\unity-a
 - `Library/`、`Temp/`、`Logs/`、`UserSettings/` 不提交，由 Unity 自动生成。
 - 任何 API Key、Token、本地密钥文件不得提交到仓库（已在 `.gitignore` 中忽略 `.env`、`*.env`、`secrets/`）。
 - 每次提交粒度 = 一个完整任务；改代码前先 commit，方便回滚与 diff 审查。
+- 完整的命名规范、目录边界、红线与验收标准见 [`AGENTS.md`](AGENTS.md)。
 
 ## 学习进度
 
 本项目对应 8 周「Unity × AI」学习计划（2026-12-16 ~ 2027-02-09），
-当前处于 **第 1 周：工具与规范就位**（W1-02 建 Git 仓库与 Unity 工程）。
+当前处于 **第 1 周：工具与规范就位**（W1-03 起草项目约定 AGENTS.md v0.1）。
