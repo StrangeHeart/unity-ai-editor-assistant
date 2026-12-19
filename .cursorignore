@@ -1,0 +1,15 @@
+# Unity 自动生成的目录与中间产物：不参与 Cursor 索引 / @ 引用，减少上下文噪音与索引负担
+/Library/
+/Temp/
+/Obj/
+/obj/
+/Logs/
+/UserSettings/
+/MemoryCaptures/
+/Recordings/
+/Build/
+/Builds/
+
+# 自动生成的工程文件（.gitignore 同样忽略）
+*.csproj
+*.slnx
