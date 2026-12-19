@@ -25,7 +25,16 @@
 bash docs/practice/w1-05-ask.sh "你好"
 ```
 
-脚本做的事：从本地配置读 Key → `POST https://api.deepseek.com/chat/completions` → 打印原始 JSON 和 `choices[0].message.content`。
+脚本做的事：从本地配置读 Key → `POST https://api.deepseek.com/chat/completions` → 打印原始 JSON、`choices[0].message.content` 和 token 用量。只依赖 Git Bash 自带的 `curl`/`sed`/`grep`，**不需要 Python**。
+
+> **为什么第一次跑失败**：本机的 `python` / `python3` 只是微软商店的占位符（`WindowsApps\python.exe`），且普通 PowerShell 里没有 `bash` 命令。所以脚本已改成不依赖 Python；另外提供了 PowerShell 版：
+>
+> ```powershell
+> powershell -ExecutionPolicy Bypass -File docs\practice\w1-05-ask.ps1
+> powershell -ExecutionPolicy Bypass -File docs\practice\w1-05-ask.ps1 -Prompt "用一句话介绍 Unity"
+> ```
+>
+> PowerShell 版已处理两件事：显式启用 TLS 1.2；绕过系统代理（Clash 走海外节点访问 DeepSeek 会超时）。
 
 等价的手写 curl（理解用）：
 
@@ -64,7 +73,7 @@ curl https://api.deepseek.com/chat/completions \
 
 ## 4. 验收清单
 
-- [ ] 终端打印出 `choices[0].message.content`（中文回复）
-- [ ] 截图存到学习项目 `进度/截图/2026-12-19-w1-05-deepseek-curl.png`
-- [ ] `git check-ignore -v UserSettings/ai-assistant.local.json` 有输出（文件被忽略）
-- [ ] `git status` 里没有出现 Key 文件
+- [x] 终端打印出 `choices[0].message.content`（中文回复）—— 2026-12-19 已跑通（`deepseek-chat` → 返回 `choices[0].message.content`，usage: prompt=5/completion=11/total=16）
+- [x] 输出留档：`进度/日志/2026-12-19-w1-05-response.txt`（终端文本，无需截图）
+- [x] `git check-ignore -v UserSettings/ai-assistant.local.json` 有输出（文件被忽略）
+- [x] `git status` 里没有出现 Key 文件
