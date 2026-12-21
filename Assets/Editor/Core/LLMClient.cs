@@ -8,32 +8,67 @@ using UnityEngine.Networking;
 namespace UnityAiAssistant.Editor.Core
 {
     /// <summary>
-    /// LLM 客户端（W2-02）：用 UnityWebRequest 异步 POST 到 OpenAI 兼容接口的 /chat/completions，
+    /// LLM 客户端（W2-02 / W2-03）：用 UnityWebRequest 异步 POST 到 OpenAI 兼容接口的 /chat/completions，
     /// 再用 JsonUtility 解析 choices[0].message.content。
     ///
     /// 约定：
     /// - 不阻塞编辑器主线程：请求发出后通过 await 让出主线程，不卡 OnGUI。
     /// - 不打印 Key：日志只打印地址、模型名与请求体（请求体里不含 Key）。
-    /// - 错误分三类：网络失败（NetworkError）、HTTP 4xx/5xx（HttpError）、JSON 解析失败（ParseError）；另支持取消（Cancelled）。
-    /// - 超时、按状态码细化提示与重试属于 W2-03，本类暂不实现。
+    /// - 错误分类：网络失败（NetworkError）/ 超时（Timeout）/ HTTP 4xx/5xx（按状态码细分 AuthError、
+    ///   InsufficientBalance、RateLimited、ServerError、HttpError）/ JSON 解析失败（ParseError）/ 取消（Cancelled）。
+    /// - W2-03：默认 30 秒超时；对临时性错误（超时、网络失败、429、5xx）按 1s、2s 退避自动重试最多 2 次；
+    ///   401 / 402 / 400 / 422 等不可重试错误立即返回，并给出可操作的中文提示。
     /// </summary>
     public sealed class LLMClient
     {
         public const int DefaultMaxTokens = 1024;
+        public const int DefaultTimeoutSeconds = 30;
+        public const int DefaultMaxRetries = 2;
+        public const int DefaultRetryBaseDelayMilliseconds = 1000;
         private const string LogPrefix = "[LLMClient]";
 
         private readonly LLMConfig _config;
+        private readonly int _timeoutSeconds;
+        private readonly int _maxRetries;
+        private readonly int _retryBaseDelayMilliseconds;
 
-        public LLMClient(LLMConfig config)
+        /// <summary>单次请求超时（秒）。</summary>
+        public int TimeoutSeconds => _timeoutSeconds;
+
+        /// <summary>失败后最多自动重试次数（总尝试次数 = MaxRetries + 1）。</summary>
+        public int MaxRetries => _maxRetries;
+
+        public LLMClient(
+            LLMConfig config,
+            int timeoutSeconds = DefaultTimeoutSeconds,
+            int maxRetries = DefaultMaxRetries,
+            int retryBaseDelayMilliseconds = DefaultRetryBaseDelayMilliseconds)
         {
             _config = config ?? throw new ArgumentNullException(nameof(config));
+            if (timeoutSeconds <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(timeoutSeconds), "超时时间必须大于 0 秒。");
+            }
+            if (maxRetries < 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(maxRetries), "重试次数不能为负数。");
+            }
+            if (retryBaseDelayMilliseconds < 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(retryBaseDelayMilliseconds), "重试间隔不能为负数。");
+            }
+
+            _timeoutSeconds = timeoutSeconds;
+            _maxRetries = maxRetries;
+            _retryBaseDelayMilliseconds = retryBaseDelayMilliseconds;
         }
 
         /// <summary>
         /// 发送一条用户消息并等待模型回复。网络/解析问题不会抛异常，统一转成 <see cref="LLMResult"/> 返回。
+        /// 对临时性错误自动重试（最多 <see cref="MaxRetries"/> 次），最终结果里的 Attempts 是实际尝试次数。
         /// </summary>
         /// <param name="prompt">用户输入的问题（非空）。</param>
-        /// <param name="cancellationToken">用于取消请求；取消后返回 Kind = Cancelled 的结果。</param>
+        /// <param name="cancellationToken">用于取消请求（含重试等待）；取消后返回 Kind = Cancelled 的结果。</param>
         public async Task<LLMResult> SendChatAsync(string prompt, CancellationToken cancellationToken = default)
         {
             if (string.IsNullOrWhiteSpace(prompt))
@@ -57,6 +92,50 @@ namespace UnityAiAssistant.Editor.Core
             // 验收要求：请求体打印到 Console，且与 curl / Postman 验证过的一致（请求体不含 Key）。
             Debug.Log($"{LogPrefix} POST {url}\n请求体: {requestJson}");
 
+            int totalAttempts = _maxRetries + 1;
+            LLMResult lastResult = null;
+
+            for (int attempt = 1; attempt <= totalAttempts; attempt++)
+            {
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    return LLMResult.Failure(LLMResult.ErrorKind.Cancelled, "请求已取消。", 0, null, attempt - 1);
+                }
+
+                lastResult = await SendOnceAsync(url, requestJson, cancellationToken);
+
+                if (lastResult.IsSuccess
+                    || !LLMResult.IsRetryable(lastResult.Kind)
+                    || attempt == totalAttempts)
+                {
+                    return lastResult.WithAttempts(attempt);
+                }
+
+                // 退避：第 1 次失败等 1s，第 2 次等 2s（可配置基准间隔）。
+                int delayMilliseconds = _retryBaseDelayMilliseconds * (1 << (attempt - 1));
+                Debug.LogWarning(
+                    $"{LogPrefix} 第 {attempt}/{totalAttempts} 次请求失败（{lastResult.Kind}）：{lastResult.ErrorMessage}，" +
+                    $"{(delayMilliseconds / 1000.0):0.#} 秒后重试。");
+
+                if (delayMilliseconds > 0)
+                {
+                    try
+                    {
+                        await Task.Delay(delayMilliseconds, cancellationToken);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        return LLMResult.Failure(LLMResult.ErrorKind.Cancelled, "请求已取消。", 0, null, attempt);
+                    }
+                }
+            }
+
+            return lastResult ?? LLMResult.Failure(LLMResult.ErrorKind.NetworkError, "请求未执行。");
+        }
+
+        /// <summary>发送单次请求：设置超时，逐帧等待完成，超时或取消时中止请求。</summary>
+        private async Task<LLMResult> SendOnceAsync(string url, string requestJson, CancellationToken cancellationToken)
+        {
             // 取消回调可能在任意线程触发；先记下主线程的同步上下文，Abort 时再 Post 回主线程。
             SynchronizationContext mainThreadContext = SynchronizationContext.Current;
             bool isFinished = false;
@@ -64,12 +143,23 @@ namespace UnityAiAssistant.Editor.Core
             using (UnityWebRequest request = BuildRequest(url, _config.ApiKey, requestJson))
             using (cancellationToken.Register(() => AbortRequest(request, mainThreadContext, () => isFinished)))
             {
+                request.timeout = _timeoutSeconds;
                 UnityWebRequestAsyncOperation operation = request.SendWebRequest();
+
+                // 兜底计时：即使底层超时没有按预期触发，也保证不会无限等待。
+                System.Diagnostics.Stopwatch stopwatch = System.Diagnostics.Stopwatch.StartNew();
+                bool timedOut = false;
 
                 // UnityWebRequest 是异步操作：每帧让出主线程，等编辑器下一次更新时再检查是否完成。
                 // Task.Yield 会把续体排回 Unity 主线程，因此后面的代码仍在主线程执行，可以安全操作 UI。
                 while (!operation.isDone)
                 {
+                    if (!timedOut && stopwatch.Elapsed.TotalSeconds >= _timeoutSeconds)
+                    {
+                        timedOut = true;
+                        request.Abort();
+                    }
+
                     await Task.Yield();
                 }
 
@@ -79,6 +169,13 @@ namespace UnityAiAssistant.Editor.Core
                 {
                     Debug.Log($"{LogPrefix} 请求已取消。");
                     return LLMResult.Failure(LLMResult.ErrorKind.Cancelled, "请求已取消。");
+                }
+
+                if (timedOut)
+                {
+                    string timeoutMessage = $"请求超时（超过 {_timeoutSeconds} 秒）：请检查网络连接，或稍后重试。";
+                    Debug.LogWarning($"{LogPrefix} {timeoutMessage}");
+                    return LLMResult.Failure(LLMResult.ErrorKind.Timeout, timeoutMessage);
                 }
 
                 return HandleResponse(request);
@@ -109,8 +206,8 @@ namespace UnityAiAssistant.Editor.Core
             }
         }
 
-        /// <summary>按 UnityWebRequest 的结果分类：成功 → 解析 JSON；HTTP 4xx/5xx → HttpError；其余 → NetworkError。</summary>
-        private static LLMResult HandleResponse(UnityWebRequest request)
+        /// <summary>按 UnityWebRequest 的结果分类：成功 → 解析 JSON；HTTP 4xx/5xx → 按状态码细分；其余 → 网络错误 / 超时。</summary>
+        private LLMResult HandleResponse(UnityWebRequest request)
         {
             string responseBody = request.downloadHandler != null ? request.downloadHandler.text : string.Empty;
 
@@ -131,19 +228,130 @@ namespace UnityAiAssistant.Editor.Core
 
             if (request.result == UnityWebRequest.Result.ProtocolError)
             {
-                // HTTP 4xx/5xx：优先展示接口返回的 error.message，没有则回退到状态码与 request.error。
+                // HTTP 4xx/5xx：按状态码给出可操作的中文提示，并附上接口返回的 error.message（如有）。
+                long statusCode = request.responseCode;
                 string apiMessage = TryExtractErrorMessage(responseBody);
-                string message = string.IsNullOrEmpty(apiMessage)
-                    ? $"HTTP {request.responseCode}：{request.error}"
-                    : $"HTTP {request.responseCode}：{apiMessage}";
+                string message = BuildHttpErrorMessage(statusCode, apiMessage);
+                LLMResult.ErrorKind kind = ClassifyHttpStatus(statusCode);
                 Debug.LogWarning($"{LogPrefix} {message}");
-                return LLMResult.Failure(LLMResult.ErrorKind.HttpError, message, request.responseCode, responseBody);
+                return LLMResult.Failure(kind, message, statusCode, responseBody);
             }
 
-            // ConnectionError / DataProcessingError：DNS 解析失败、无法连接、连接被断开等网络层问题。
-            string networkMessage = $"网络请求失败：{request.error}";
+            // ConnectionError / DataProcessingError：DNS 解析失败、无法连接、超时、证书问题等。
+            string rawError = request.error ?? string.Empty;
+            LLMResult.ErrorKind networkKind = ClassifyNetworkError(rawError);
+            string networkMessage = BuildNetworkErrorMessage(rawError, _timeoutSeconds);
             Debug.LogWarning($"{LogPrefix} {networkMessage}");
-            return LLMResult.Failure(LLMResult.ErrorKind.NetworkError, networkMessage, request.responseCode, responseBody);
+            return LLMResult.Failure(networkKind, networkMessage, request.responseCode, responseBody);
+        }
+
+        /// <summary>把 HTTP 状态码映射到错误类别（决定是否重试以及 UI 展示哪类提示）。</summary>
+        internal static LLMResult.ErrorKind ClassifyHttpStatus(long statusCode)
+        {
+            switch (statusCode)
+            {
+                case 401:
+                    return LLMResult.ErrorKind.AuthError;
+                case 402:
+                    return LLMResult.ErrorKind.InsufficientBalance;
+                case 429:
+                    return LLMResult.ErrorKind.RateLimited;
+                default:
+                    if (statusCode >= 500 && statusCode <= 599)
+                    {
+                        return LLMResult.ErrorKind.ServerError;
+                    }
+                    return LLMResult.ErrorKind.HttpError;
+            }
+        }
+
+        /// <summary>按 HTTP 状态码生成中文提示，并在接口有返回 error.message 时附在末尾。</summary>
+        internal static string BuildHttpErrorMessage(long statusCode, string apiMessage)
+        {
+            string summary;
+            switch (statusCode)
+            {
+                case 401:
+                    summary = "认证失败（HTTP 401）：API Key 无效、已过期或填写有误。请检查 UserSettings/ai-assistant.local.json 中的 apiKey（该文件不入库）。";
+                    break;
+                case 402:
+                    summary = "余额不足（HTTP 402）：账户余额不足或已欠费，请到 DeepSeek 开放平台充值后再试。";
+                    break;
+                case 429:
+                    summary = "请求被限流（HTTP 429）：请求过于频繁或已达配额上限，稍后会自动重试；若持续出现请稍等片刻再发送。";
+                    break;
+                case 400:
+                case 422:
+                    summary = $"请求参数有误（HTTP {statusCode}）：请检查模型名与输入内容。";
+                    break;
+                default:
+                    if (statusCode >= 500 && statusCode <= 599)
+                    {
+                        summary = $"服务端错误（HTTP {statusCode}）：模型服务暂时不可用，稍后会自动重试。";
+                    }
+                    else
+                    {
+                        summary = $"HTTP {statusCode} 请求失败。";
+                    }
+                    break;
+            }
+
+            if (!string.IsNullOrEmpty(apiMessage))
+            {
+                summary += $" 接口返回：{apiMessage}";
+            }
+
+            return summary;
+        }
+
+        /// <summary>按 UnityWebRequest 的底层错误文本判断是否为超时，其余归为网络错误。</summary>
+        internal static LLMResult.ErrorKind ClassifyNetworkError(string error)
+        {
+            string lower = (error ?? string.Empty).ToLowerInvariant();
+            if (lower.Contains("timeout") || lower.Contains("timed out") || lower.Contains("time out"))
+            {
+                return LLMResult.ErrorKind.Timeout;
+            }
+            return LLMResult.ErrorKind.NetworkError;
+        }
+
+        /// <summary>把底层网络错误翻译成可读中文提示（保留原始错误便于排查）。</summary>
+        internal static string BuildNetworkErrorMessage(string error, int timeoutSeconds)
+        {
+            string raw = (error ?? string.Empty).Trim();
+            string lower = raw.ToLowerInvariant();
+
+            string hint;
+            if (lower.Length == 0)
+            {
+                return "网络请求失败：未返回具体原因，请检查网络连接后重试。";
+            }
+            else if (lower.Contains("timeout") || lower.Contains("timed out") || lower.Contains("time out"))
+            {
+                hint = $"请求超时（超过 {timeoutSeconds} 秒）：请检查网络连接，或稍后重试。";
+            }
+            else if (lower.Contains("cannot resolve host") || lower.Contains("could not resolve") || lower.Contains("name or service not known") || lower.Contains("no such host"))
+            {
+                hint = "无法解析域名：请检查网络连接，以及 UserSettings/ai-assistant.local.json 中的 baseUrl 是否正确。";
+            }
+            else if (lower.Contains("ssl") || lower.Contains("certificate") || lower.Contains("tls"))
+            {
+                hint = "HTTPS 证书校验失败：可能被代理或防火墙拦截，请检查系统代理设置后重试。";
+            }
+            else if (lower.Contains("failed to connect") || lower.Contains("could not connect") || lower.Contains("cannot connect") || lower.Contains("connection refused"))
+            {
+                hint = "无法连接到服务器：请检查网络连接，或确认 baseUrl 配置正确。";
+            }
+            else if (lower.Contains("reset") || lower.Contains("closed") || lower.Contains("broken pipe") || lower.Contains("aborted"))
+            {
+                hint = "连接被中断：网络不稳定，请稍后重试。";
+            }
+            else
+            {
+                hint = "网络请求失败：请检查网络连接后重试。";
+            }
+
+            return $"{hint}（原始错误：{raw}）";
         }
 
         /// <summary>拼装请求体 JSON：model / messages / stream / max_tokens（与 W1-05 验证过的接口格式一致）。</summary>

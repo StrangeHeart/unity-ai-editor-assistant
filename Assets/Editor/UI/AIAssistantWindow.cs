@@ -10,7 +10,8 @@ namespace UnityAiAssistant.Editor.UI
     /// <summary>
     /// AI 助手编辑器窗口。
     /// 通过菜单 Window/AI 助手 打开，包含输入框、发送/取消/清空按钮与输出区域。
-    /// W2-02 起「发送」会调用 <see cref="LLMClient"/> 向 DeepSeek（OpenAI 兼容接口）发起真实请求并显示回复。
+    /// W2-02 起「发送」会调用 <see cref="LLMClient"/> 向 DeepSeek（OpenAI 兼容接口）发起真实请求并显示回复；
+    /// W2-03 起失败时显示可读中文原因（超时 / 鉴权 / 余额 / 限流 / 5xx / 网络），输入保留可再次发送。
     /// </summary>
     public class AIAssistantWindow : EditorWindow
     {
@@ -50,7 +51,8 @@ namespace UnityAiAssistant.Editor.UI
         {
             EditorGUILayout.LabelField("向大模型提问", EditorStyles.boldLabel);
             EditorGUILayout.HelpBox(
-                "W2-02：输入问题并点击「发送」，将通过 DeepSeek 接口获取回复并显示在下方；请求体与结果会打印到 Console。",
+                $"W2-03：请求超时 {LLMClient.DefaultTimeoutSeconds} 秒；网络失败 / 限流 / 服务端错误会自动重试最多 {LLMClient.DefaultMaxRetries} 次。" +
+                "失败时输入会保留，可直接再次点击「发送」。请求体与结果打印到 Console。",
                 MessageType.Info);
             EditorGUILayout.Space(4f);
         }
@@ -166,7 +168,9 @@ namespace UnityAiAssistant.Editor.UI
                 }
                 else
                 {
-                    AppendOutput($"> {question}\n[请求失败] {result.ErrorMessage}\n\n");
+                    // 重试过才标注尝试次数，避免首次失败时输出显得啰嗦。
+                    string attemptsText = result.Attempts > 1 ? $"（共尝试 {result.Attempts} 次）" : string.Empty;
+                    AppendOutput($"> {question}\n[请求失败] {result.ErrorMessage}{attemptsText}\n\n");
                 }
             }
             catch (Exception ex)
