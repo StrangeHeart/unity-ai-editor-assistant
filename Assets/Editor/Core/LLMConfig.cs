@@ -8,7 +8,7 @@ namespace UnityAiAssistant.Editor.Core
     /// <summary>
     /// LLM 连接配置。
     /// 默认从仓库外的本地文件读取：&lt;项目根&gt;/UserSettings/ai-assistant.local.json（已被 .gitignore 忽略，不会入库）。
-    /// 文件结构：{ "provider": "deepseek", "baseUrl": "https://api.deepseek.com", "model": "deepseek-chat", "apiKey": "sk-..." }。
+    /// 文件结构：{ "provider": "deepseek", "baseUrl": "https://api.deepseek.com", "model": "deepseek-chat", "apiKey": "你的Key" }。
     /// 安全约定：本类及调用方不打印、不记录 ApiKey；缺失或为空时给出可读的 ValidationError。
     /// W2-04 会在此基础上扩展环境变量 / 设置页与更严格的 Key 校验。
     /// </summary>
