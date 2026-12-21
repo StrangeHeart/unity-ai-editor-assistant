@@ -272,7 +272,7 @@ namespace UnityAiAssistant.Editor.Core
             switch (statusCode)
             {
                 case 401:
-                    summary = "认证失败（HTTP 401）：API Key 无效、已过期或填写有误。请检查 UserSettings/ai-assistant.local.json 中的 apiKey（该文件不入库）。";
+                    summary = "认证失败（HTTP 401）：API Key 无效、已过期或填写有误。请在 Window/AI 助手设置 中检查当前 Key 的来源（环境变量 / 临时 Key / 本地配置）后重试。";
                     break;
                 case 402:
                     summary = "余额不足（HTTP 402）：账户余额不足或已欠费，请到 DeepSeek 开放平台充值后再试。";
@@ -332,7 +332,7 @@ namespace UnityAiAssistant.Editor.Core
             }
             else if (lower.Contains("cannot resolve host") || lower.Contains("could not resolve") || lower.Contains("name or service not known") || lower.Contains("no such host"))
             {
-                hint = "无法解析域名：请检查网络连接，以及 UserSettings/ai-assistant.local.json 中的 baseUrl 是否正确。";
+                hint = "无法解析域名：请检查网络连接，以及在 Window/AI 助手设置 中查看/修改的 baseUrl 是否正确。";
             }
             else if (lower.Contains("ssl") || lower.Contains("certificate") || lower.Contains("tls"))
             {

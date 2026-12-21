@@ -12,7 +12,7 @@ namespace UnityAiAssistant.Editor.UI
 {
     public class QuickReviewWindow : EditorWindow
     {
-        private string _apiKey = "sk-live-8f3a9c2e1b7d4f6a";
+        private string _apiKey = "hardcoded-api-key-placeholder";
         private string _result = "";
         private HttpClient _http = new HttpClient();
         private Vector2 _scroll;

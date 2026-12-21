@@ -51,8 +51,8 @@ namespace UnityAiAssistant.Editor.UI
         {
             EditorGUILayout.LabelField("向大模型提问", EditorStyles.boldLabel);
             EditorGUILayout.HelpBox(
-                $"W2-03：请求超时 {LLMClient.DefaultTimeoutSeconds} 秒；网络失败 / 限流 / 服务端错误会自动重试最多 {LLMClient.DefaultMaxRetries} 次。" +
-                "失败时输入会保留，可直接再次点击「发送」。请求体与结果打印到 Console。",
+                $"请求超时 {LLMClient.DefaultTimeoutSeconds} 秒；网络失败 / 限流 / 服务端错误自动重试最多 {LLMClient.DefaultMaxRetries} 次；失败保留输入可直接重发。\n" +
+                "Key 来源（环境变量 / 临时输入 / 仓库外本地配置）见左侧「设置…」；请求体与结果打印到 Console。",
                 MessageType.Info);
             EditorGUILayout.Space(4f);
         }
@@ -68,6 +68,11 @@ namespace UnityAiAssistant.Editor.UI
         {
             using (new EditorGUILayout.HorizontalScope())
             {
+                if (GUILayout.Button("设置…", GUILayout.Width(70f), GUILayout.Height(24f)))
+                {
+                    AIAssistantSettingsWindow.Open();
+                }
+
                 GUILayout.FlexibleSpace();
 
                 if (_isSending)
