@@ -1,12 +1,16 @@
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using UnityAiAssistant.Editor.Core;
 using UnityEditor;
 using UnityEngine;
 
 namespace UnityAiAssistant.Editor.UI
 {
     /// <summary>
-    /// AI 助手编辑器窗口（W2-01 骨架）。
-    /// 通过菜单 Window/AI 助手 打开，包含输入框、发送按钮与输出区域。
-    /// 当前阶段「发送」只把输入写入 Console；W2-02 接入 LLMClient 后替换为真实请求。
+    /// AI 助手编辑器窗口。
+    /// 通过菜单 Window/AI 助手 打开，包含输入框、发送/取消/清空按钮与输出区域。
+    /// W2-02 起「发送」会调用 <see cref="LLMClient"/> 向 DeepSeek（OpenAI 兼容接口）发起真实请求并显示回复。
     /// </summary>
     public class AIAssistantWindow : EditorWindow
     {
@@ -16,6 +20,8 @@ namespace UnityAiAssistant.Editor.UI
         private string _inputText = string.Empty;
         private string _outputText = string.Empty;
         private Vector2 _outputScroll;
+        private bool _isSending;
+        private CancellationTokenSource _requestCts;
 
         /// <summary>菜单入口：打开或聚焦 AI 助手窗口。</summary>
         [MenuItem(MenuPath)]
@@ -34,11 +40,17 @@ namespace UnityAiAssistant.Editor.UI
             DrawOutputArea();
         }
 
+        private void OnDisable()
+        {
+            // 窗口关闭时取消进行中的请求，避免请求完成后回写已销毁的窗口。
+            _requestCts?.Cancel();
+        }
+
         private void DrawHeader()
         {
             EditorGUILayout.LabelField("向大模型提问", EditorStyles.boldLabel);
             EditorGUILayout.HelpBox(
-                "W2-01 骨架阶段：输入问题并点击「发送」，内容会写入 Unity Console。W2-02 起接入 DeepSeek 返回真实回复。",
+                "W2-02：输入问题并点击「发送」，将通过 DeepSeek 接口获取回复并显示在下方；请求体与结果会打印到 Console。",
                 MessageType.Info);
             EditorGUILayout.Space(4f);
         }
@@ -56,8 +68,17 @@ namespace UnityAiAssistant.Editor.UI
             {
                 GUILayout.FlexibleSpace();
 
-                // 输入为空时禁用发送，避免发出空问题。
-                using (new EditorGUI.DisabledScope(string.IsNullOrWhiteSpace(_inputText)))
+                if (_isSending)
+                {
+                    EditorGUILayout.LabelField("请求中…", EditorStyles.miniLabel, GUILayout.Width(70f));
+                    if (GUILayout.Button("取消", GUILayout.Width(80f), GUILayout.Height(24f)))
+                    {
+                        _requestCts?.Cancel();
+                    }
+                }
+
+                // 输入为空或正在请求时禁用发送，避免重复提交。
+                using (new EditorGUI.DisabledScope(_isSending || string.IsNullOrWhiteSpace(_inputText)))
                 {
                     if (GUILayout.Button("发送", GUILayout.Width(80f), GUILayout.Height(24f)))
                     {
@@ -65,9 +86,12 @@ namespace UnityAiAssistant.Editor.UI
                     }
                 }
 
-                if (GUILayout.Button("清空", GUILayout.Width(80f), GUILayout.Height(24f)))
+                using (new EditorGUI.DisabledScope(_isSending))
                 {
-                    Clear();
+                    if (GUILayout.Button("清空", GUILayout.Width(80f), GUILayout.Height(24f)))
+                    {
+                        Clear();
+                    }
                 }
             }
 
@@ -89,18 +113,90 @@ namespace UnityAiAssistant.Editor.UI
             }
         }
 
-        /// <summary>发送当前输入：骨架阶段只打印到 Console，并在输出区留一条记录。</summary>
+        /// <summary>发送当前输入（不等待完成，结果由 SendAsync 回写界面）。</summary>
         private void Send()
         {
+            if (_isSending)
+            {
+                return;
+            }
+
             string question = _inputText.Trim();
             if (question.Length == 0)
             {
                 return;
             }
 
-            Debug.Log($"[AI 助手] 用户输入: {question}");
+            _ = SendAsync(question);
+        }
 
-            _outputText += $"> {question}\n[骨架阶段] 已写入 Console，W2-02 将显示模型回复。\n\n";
+        /// <summary>读取本地配置 → 异步请求 LLMClient → 把回复或错误追加到输出区。</summary>
+        private async Task SendAsync(string question)
+        {
+            LLMConfig config = LLMConfig.Load();
+            if (!config.IsValid)
+            {
+                AppendOutput($"> {question}\n[配置错误] {config.ValidationError}\n\n");
+                return;
+            }
+
+            _isSending = true;
+            _requestCts = new CancellationTokenSource();
+            Repaint();
+
+            try
+            {
+                LLMClient client = new LLMClient(config);
+                LLMResult result = await client.SendChatAsync(question, _requestCts.Token);
+
+                if (this == null)
+                {
+                    return; // 窗口在等待期间被关闭
+                }
+
+                if (result.IsSuccess)
+                {
+                    AppendOutput(
+                        $"> {question}\n{result.Content}\n" +
+                        $"（tokens: prompt={result.PromptTokens}, completion={result.CompletionTokens}, total={result.TotalTokens}）\n\n");
+                }
+                else if (result.Kind == LLMResult.ErrorKind.Cancelled)
+                {
+                    AppendOutput($"> {question}\n[已取消] {result.ErrorMessage}\n\n");
+                }
+                else
+                {
+                    AppendOutput($"> {question}\n[请求失败] {result.ErrorMessage}\n\n");
+                }
+            }
+            catch (Exception ex)
+            {
+                // LLMClient 已把网络/解析问题转成 LLMResult；这里兜底处理未预期异常，避免静默丢失。
+                Debug.LogError($"[AI 助手] 发送时发生未预期异常：{ex}");
+                if (this != null)
+                {
+                    AppendOutput($"> {question}\n[请求失败] 未预期异常：{ex.Message}\n\n");
+                }
+            }
+            finally
+            {
+                CancellationTokenSource cts = _requestCts;
+                _requestCts = null;
+                _isSending = false;
+                cts?.Dispose();
+
+                if (this != null)
+                {
+                    Repaint();
+                }
+            }
+        }
+
+        /// <summary>追加一条输出记录并滚动到底部。</summary>
+        private void AppendOutput(string text)
+        {
+            _outputText += text;
+            _outputScroll.y = float.MaxValue;
             Repaint();
         }
 
