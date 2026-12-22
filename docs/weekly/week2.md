@@ -28,7 +28,7 @@
 - **合计：计划 20h / 实际 3h**（偏差 −17h，实际为计划的 15%）。原因：每项任务被拆得足够小、已有第 1 周接口验证与规范基础、AI 协作直接产出完整文件；「3~4h/任务」是上限估计，未把省下的时间转为加码。
 - **开工天数：2 / 7**（12-21、12-22 两天集中完成；本周计划窗口 12-23 ~ 12-29，属提前开工并提前收尾）。目标 ≥5 天未达，原因：连续两天各约 1h 把 6 项做完，没有分散到每天。
 - **本周提交**：`9cef567` → `56f2817` → `372af5a` → `4ba1db3` → `1cb7a00` → `49c7825`（6 次，均已推送 origin/main）；另 W2 前环境准备 `c66e522`（Cursor 集成包）、`4b090b9`（`.cursorignore`）。
-- **本周交付物**：`Assets/Editor/Core/`（`LLMClient.cs` / `LLMConfig.cs` / `LLMResult.cs`）、`Assets/Editor/UI/`（`AIAssistantWindow.cs` / `AIAssistantSettingsWindow.cs`）、`Assets/Tests/Editor/` 4 个测试文件共 40 个测试、`docs/practice/W2-05-review.md`、桌面 `进度/第2周工作小结-2026-12-21.docx`、`docs/weekly/week2.md`。
+- **本周交付物**：`Assets/Editor/Core/`（`LLMClient.cs` / `LLMConfig.cs` / `LLMResult.cs`）、`Assets/Editor/UI/`（`AIAssistantWindow.cs` / `AIAssistantSettingsWindow.cs`）、`Assets/Tests/Editor/` 4 个测试文件共 40 个测试、`docs/practice/W2-05-review.md`、桌面 `进度/第2周工作总结.md`、`docs/weekly/week2.md`。
 
 ## 3. 最大收获（能讲给别人听）
 
