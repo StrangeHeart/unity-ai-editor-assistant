@@ -18,6 +18,9 @@ namespace UnityAiAssistant.Editor.Core
     ///   InsufficientBalance、RateLimited、ServerError、HttpError）/ JSON 解析失败（ParseError）/ 取消（Cancelled）。
     /// - W2-03：默认 30 秒超时；对临时性错误（超时、网络失败、429、5xx）按 1s、2s 退避自动重试最多 2 次；
     ///   401 / 402 / 400 / 422 等不可重试错误立即返回，并给出可操作的中文提示。
+    /// - W2-05 Code Review 后：取消改为逐帧在主线程检查并 Abort（不再从取消回调线程调用 Abort）；
+    ///   发送阶段的未预期异常统一转成 LLMResult；禁止自动跟随重定向（避免 Bearer 头被带到其他主机）；
+    ///   超时关键字判断收敛到一处。
     /// </summary>
     public sealed class LLMClient
     {
@@ -102,7 +105,23 @@ namespace UnityAiAssistant.Editor.Core
                     return LLMResult.Failure(LLMResult.ErrorKind.Cancelled, "请求已取消。", 0, null, attempt - 1);
                 }
 
-                lastResult = await SendOnceAsync(url, requestJson, cancellationToken);
+                try
+                {
+                    lastResult = await SendOnceAsync(url, requestJson, cancellationToken);
+                }
+                catch (OperationCanceledException)
+                {
+                    return LLMResult.Failure(LLMResult.ErrorKind.Cancelled, "请求已取消。", 0, null, attempt);
+                }
+                catch (Exception ex)
+                {
+                    // W2-05 审查采纳：按方法注释的约定，所有失败都以 LLMResult 返回，不把异常抛给调用方。
+                    // 正常路径（网络 / HTTP / 解析）已在 SendOnceAsync 内部分类；这里只兜底 BuildRequest、
+                    // SendWebRequest、Abort 等环节可能冒出的未预期异常，避免编辑器窗口或调用方崩掉。
+                    string unexpectedMessage = $"请求发送失败（未预期异常）：{ex.Message}";
+                    Debug.LogWarning($"{LogPrefix} {unexpectedMessage}（{ex.GetType().Name}）");
+                    lastResult = LLMResult.Failure(LLMResult.ErrorKind.NetworkError, unexpectedMessage);
+                }
 
                 if (lastResult.IsSuccess
                     || !LLMResult.IsRetryable(lastResult.Kind)
@@ -133,15 +152,14 @@ namespace UnityAiAssistant.Editor.Core
             return lastResult ?? LLMResult.Failure(LLMResult.ErrorKind.NetworkError, "请求未执行。");
         }
 
-        /// <summary>发送单次请求：设置超时，逐帧等待完成，超时或取消时中止请求。</summary>
+        /// <summary>
+        /// 发送单次请求：设置超时，逐帧等待完成；超时或取消时在主线程中止请求。
+        /// W2-05 审查后去掉了「取消回调里 Abort」的机制：取消回调可能在后台线程触发，
+        /// 而 UnityWebRequest 只能在主线程操作，因此改为在下面的逐帧循环里检查取消（延迟最多 1 帧）。
+        /// </summary>
         private async Task<LLMResult> SendOnceAsync(string url, string requestJson, CancellationToken cancellationToken)
         {
-            // 取消回调可能在任意线程触发；先记下主线程的同步上下文，Abort 时再 Post 回主线程。
-            SynchronizationContext mainThreadContext = SynchronizationContext.Current;
-            bool isFinished = false;
-
             using (UnityWebRequest request = BuildRequest(url, _config.ApiKey, requestJson))
-            using (cancellationToken.Register(() => AbortRequest(request, mainThreadContext, () => isFinished)))
             {
                 request.timeout = _timeoutSeconds;
                 UnityWebRequestAsyncOperation operation = request.SendWebRequest();
@@ -151,19 +169,25 @@ namespace UnityAiAssistant.Editor.Core
                 bool timedOut = false;
 
                 // UnityWebRequest 是异步操作：每帧让出主线程，等编辑器下一次更新时再检查是否完成。
-                // Task.Yield 会把续体排回 Unity 主线程，因此后面的代码仍在主线程执行，可以安全操作 UI。
+                // Task.Yield 会把续体排回 Unity 主线程，因此循环体与后面的代码都在主线程执行，可以安全操作 UI 与 Abort。
                 while (!operation.isDone)
                 {
+                    if (cancellationToken.IsCancellationRequested)
+                    {
+                        Debug.Log($"{LogPrefix} 请求已取消。");
+                        request.Abort();
+                        return LLMResult.Failure(LLMResult.ErrorKind.Cancelled, "请求已取消。");
+                    }
+
                     if (!timedOut && stopwatch.Elapsed.TotalSeconds >= _timeoutSeconds)
                     {
                         timedOut = true;
                         request.Abort();
+                        break;
                     }
 
                     await Task.Yield();
                 }
-
-                isFinished = true;
 
                 if (cancellationToken.IsCancellationRequested)
                 {
@@ -179,30 +203,6 @@ namespace UnityAiAssistant.Editor.Core
                 }
 
                 return HandleResponse(request);
-            }
-        }
-
-        /// <summary>把取消请求转成主线程上的 Abort；请求已结束则忽略。</summary>
-        private static void AbortRequest(UnityWebRequest request, SynchronizationContext mainThreadContext, Func<bool> isFinished)
-        {
-            if (isFinished())
-            {
-                return;
-            }
-
-            if (mainThreadContext != null)
-            {
-                mainThreadContext.Post(_ =>
-                {
-                    if (!isFinished() && request != null && !request.isDone)
-                    {
-                        request.Abort();
-                    }
-                }, null);
-            }
-            else if (request != null && !request.isDone)
-            {
-                request.Abort();
             }
         }
 
@@ -289,6 +289,10 @@ namespace UnityAiAssistant.Editor.Core
                     {
                         summary = $"服务端错误（HTTP {statusCode}）：模型服务暂时不可用，稍后会自动重试。";
                     }
+                    else if (statusCode >= 300 && statusCode <= 399)
+                    {
+                        summary = $"接口返回了重定向（HTTP {statusCode}）：为避免把 API Key 发给其他地址，客户端不会自动跟随重定向。请在 Window/AI 助手设置 中把 baseUrl 改为最终地址（通常以 https:// 开头）。";
+                    }
                     else
                     {
                         summary = $"HTTP {statusCode} 请求失败。";
@@ -304,15 +308,17 @@ namespace UnityAiAssistant.Editor.Core
             return summary;
         }
 
+        /// <summary>判断小写错误文本是否包含超时关键字（分类与文案共用，避免两处写法不一致）。</summary>
+        private static bool ContainsTimeoutKeyword(string lowerError)
+        {
+            return lowerError.Contains("timeout") || lowerError.Contains("timed out") || lowerError.Contains("time out");
+        }
+
         /// <summary>按 UnityWebRequest 的底层错误文本判断是否为超时，其余归为网络错误。</summary>
         internal static LLMResult.ErrorKind ClassifyNetworkError(string error)
         {
             string lower = (error ?? string.Empty).ToLowerInvariant();
-            if (lower.Contains("timeout") || lower.Contains("timed out") || lower.Contains("time out"))
-            {
-                return LLMResult.ErrorKind.Timeout;
-            }
-            return LLMResult.ErrorKind.NetworkError;
+            return ContainsTimeoutKeyword(lower) ? LLMResult.ErrorKind.Timeout : LLMResult.ErrorKind.NetworkError;
         }
 
         /// <summary>把底层网络错误翻译成可读中文提示（保留原始错误便于排查）。</summary>
@@ -326,9 +332,13 @@ namespace UnityAiAssistant.Editor.Core
             {
                 return "网络请求失败：未返回具体原因，请检查网络连接后重试。";
             }
-            else if (lower.Contains("timeout") || lower.Contains("timed out") || lower.Contains("time out"))
+            else if (ContainsTimeoutKeyword(lower))
             {
                 hint = $"请求超时（超过 {timeoutSeconds} 秒）：请检查网络连接，或稍后重试。";
+            }
+            else if (lower.Contains("redirect"))
+            {
+                hint = "接口返回了重定向：请把 baseUrl 改为重定向后的最终地址（通常以 https:// 开头）。";
             }
             else if (lower.Contains("cannot resolve host") || lower.Contains("could not resolve") || lower.Contains("name or service not known") || lower.Contains("no such host"))
             {
@@ -375,6 +385,9 @@ namespace UnityAiAssistant.Editor.Core
             request.downloadHandler = new DownloadHandlerBuffer();
             request.SetRequestHeader("Content-Type", "application/json; charset=utf-8");
             request.SetRequestHeader("Authorization", $"Bearer {apiKey}");
+            // W2-05 审查采纳（安全）：默认会自动跟随最多 32 次重定向，且自定义请求头（含 Bearer Key）
+            // 会被一起带到重定向目标。置 0 表示不跟随，遇到 3xx 直接按 HTTP 状态码提示改 baseUrl。
+            request.redirectLimit = 0;
             return request;
         }
 

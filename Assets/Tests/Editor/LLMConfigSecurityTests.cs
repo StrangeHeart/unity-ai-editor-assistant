@@ -157,6 +157,40 @@ namespace UnityAiAssistant.Editor.Tests
         }
 
         [Test]
+        public void LoadFrom_NonHttpBaseUrl_IsRejected()
+        {
+            string path = TempPath();
+            try
+            {
+                File.WriteAllText(
+                    path,
+                    "{\"provider\":\"deepseek\",\"baseUrl\":\"ftp://api.example.com\",\"model\":\"test-model\",\"apiKey\":\"test-key\"}");
+
+                LLMConfig config = LLMConfig.LoadFromFile(path);
+
+                Assert.IsFalse(config.IsValid);
+                StringAssert.Contains("http/https", config.ValidationError);
+            }
+            finally
+            {
+                if (File.Exists(path))
+                {
+                    File.Delete(path);
+                }
+            }
+        }
+
+        [Test]
+        public void SaveToFile_NonHttpBaseUrl_Throws()
+        {
+            string path = TempPath();
+
+            Assert.Throws<ArgumentException>(() => LLMConfig.SaveToFile(path, "ftp://api.example.com", "test-model", "test-key"));
+            Assert.Throws<ArgumentException>(() => LLMConfig.SaveToFile(path, "file:///C:/temp", "test-model", "test-key"));
+            Assert.IsFalse(File.Exists(path));
+        }
+
+        [Test]
         public void MaskApiKey_NeverRevealsFullKey()
         {
             string masked = LLMConfig.MaskApiKey("secret-key-abcdef1234");

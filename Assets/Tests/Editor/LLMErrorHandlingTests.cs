@@ -27,7 +27,9 @@ namespace UnityAiAssistant.Editor.Tests
 
             StringAssert.Contains("401", message);
             StringAssert.Contains("API Key", message);
-            StringAssert.Contains("ai-assistant.local.json", message);
+            // W2-04 把 401 提示从旧路径 UserSettings/ai-assistant.local.json 改指向设置页，
+            // 这里原本断言 "ai-assistant.local.json" 未同步更新，导致该测试一直爆红（W2-05 验证时发现并修正）。
+            StringAssert.Contains("AI 助手设置", message);
         }
 
         [Test]
@@ -69,6 +71,27 @@ namespace UnityAiAssistant.Editor.Tests
         {
             Assert.AreEqual(LLMResult.ErrorKind.Timeout, LLMClient.ClassifyNetworkError("Request timeout"));
             Assert.AreEqual(LLMResult.ErrorKind.Timeout, LLMClient.ClassifyNetworkError("The operation timed out"));
+        }
+
+        [Test]
+        public void BuildHttpErrorMessage_Redirect_PointsToBaseUrl()
+        {
+            string message = LLMClient.BuildHttpErrorMessage(307, null);
+
+            StringAssert.Contains("重定向", message);
+            StringAssert.Contains("baseUrl", message);
+            // 3xx 不是临时错误，不自动重试（W2-05 审查：重定向不自动跟随，避免 Key 被带到其他主机）。
+            Assert.AreEqual(LLMResult.ErrorKind.HttpError, LLMClient.ClassifyHttpStatus(307));
+            Assert.IsFalse(LLMResult.IsRetryable(LLMClient.ClassifyHttpStatus(307)));
+        }
+
+        [Test]
+        public void BuildNetworkErrorMessage_Redirect_PointsToBaseUrl()
+        {
+            string message = LLMClient.BuildNetworkErrorMessage("Redirect limit exceeded", 30);
+
+            StringAssert.Contains("重定向", message);
+            StringAssert.Contains("baseUrl", message);
         }
 
         [Test]

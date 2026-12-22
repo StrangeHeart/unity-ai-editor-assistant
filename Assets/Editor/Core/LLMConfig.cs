@@ -254,12 +254,30 @@ namespace UnityAiAssistant.Editor.Core
                 config.ValidationError =
                     $"未配置 API Key（{sourceHint}）。请设置环境变量 {EnvVarName}，或在 Window/AI 助手设置 中临时输入 / 保存到本地配置。";
             }
-            else if (!Uri.TryCreate(config.ChatCompletionsUrl, UriKind.Absolute, out _))
+            else
             {
-                config.ValidationError = $"baseUrl 不是合法的绝对地址：{config.BaseUrl}";
+                // 未通过校验时 ValidationError 会写入中文原因；通过则为 null。
+                config.ValidationError = ValidateBaseUrl(config.BaseUrl);
             }
 
             return config;
+        }
+
+        /// <summary>
+        /// 校验 baseUrl：必须是 http/https 的绝对地址（W2-05 审查收紧）。
+        /// 之前只检查「绝对地址」，ftp://、file:// 等协议也能通过校验，直到发请求时才失败。
+        /// </summary>
+        internal static string ValidateBaseUrl(string baseUrl)
+        {
+            if (!Uri.TryCreate($"{baseUrl.TrimEnd('/')}/chat/completions", UriKind.Absolute, out Uri uri))
+            {
+                return $"baseUrl 不是合法的绝对地址：{baseUrl}";
+            }
+            if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)
+            {
+                return $"baseUrl 只支持 http/https 地址：{baseUrl}";
+            }
+            return null;
         }
 
         /// <summary>保存到当前生效的配置路径（默认仓库外 %APPDATA% 路径）。</summary>
@@ -289,9 +307,10 @@ namespace UnityAiAssistant.Editor.Core
             }
 
             string trimmedBaseUrl = baseUrl.Trim();
-            if (!Uri.TryCreate($"{trimmedBaseUrl.TrimEnd('/')}/chat/completions", UriKind.Absolute, out _))
+            string baseUrlError = ValidateBaseUrl(trimmedBaseUrl);
+            if (baseUrlError != null)
             {
-                throw new ArgumentException("baseUrl 不是合法的绝对地址。", nameof(baseUrl));
+                throw new ArgumentException(baseUrlError, nameof(baseUrl));
             }
 
             string directory = Path.GetDirectoryName(configPath);
