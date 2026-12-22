@@ -12,9 +12,16 @@
 
 ```
 Assets/              Unity 资源（脚本、场景、编辑器扩展）
-  Scenes/            默认场景 SampleScene
+  Editor/Core/        LLMClient、LLMConfig、LLMResult
+  Editor/UI/          AI 助手聊天窗口、设置窗口
+  Tests/Editor/       EditMode 测试（40 个）
+  Scenes/             默认场景 SampleScene
 Packages/            包依赖清单（manifest.json）
 ProjectSettings/     Unity 工程设置
+docs/ARCHITECTURE.md 项目说明与架构（时间线 / 调用流程 / 每个脚本说明 / 扩展约定）
+docs/weekly/         周复盘（week1.md、week2.md）
+docs/practice/       练习与审查记录
+.cursorignore        Cursor 索引排除 Unity 生成目录与工程文件
 .gitignore           忽略 Library/Temp/Logs/UserSettings 等本机缓存
 AGENTS.md            项目约定（AI 协作前必读）
 ```
@@ -30,8 +37,10 @@ Unity Hub → Projects → Add → 选择本目录（或在 `F:\Projects\unity-a
 - 任何 API Key、Token、本地密钥文件不得提交到仓库（已在 `.gitignore` 中忽略 `.env`、`*.env`、`secrets/`）。
 - 每次提交粒度 = 一个完整任务；改代码前先 commit，方便回滚与 diff 审查。
 - 完整的命名规范、目录边界、红线与验收标准见 [`AGENTS.md`](AGENTS.md)。
+- 项目从建项以来的改动、代码调用流程与每个脚本的说明见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)；每次任务收尾同步更新。
 
 ## 学习进度
 
 本项目对应 8 周「Unity × AI」学习计划（2026-12-16 ~ 2027-02-09），
-当前处于 **第 1 周：工具与规范就位**（W1-03 起草项目约定 AGENTS.md v0.1）。
+**第 1、2 周已完成（12-22 提前收官）**：编辑器内已跑通「提问 → 请求 → 回复 / 可读报错 / 可取消 / Key 安全存储」的最小闭环，40 个 EditMode 测试全绿。
+下一步：**第 3 周 · 流式输出（SSE）与上下文打包**（W3-01 接入流式输出）。

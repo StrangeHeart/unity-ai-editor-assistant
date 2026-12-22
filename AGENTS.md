@@ -32,12 +32,14 @@ Assets/
   Tests/Editor/          # EditMode 测试
   Scenes/                # 演示场景
 docs/
+  ARCHITECTURE.md        # 项目说明与架构（时间线 / 调用流程 / 脚本说明 / 扩展约定）
   weekly/                # 周进展 week1.md ...
+  practice/              # 练习与审查记录
 AGENTS.md                # 本文件
 README.md
 ```
 
-新文件必须带 `.meta` 一起提交；不要在仓库根乱放临时文件。
+新文件必须带 `.meta` 一起提交；不要在仓库根乱放临时文件。**新增或修改脚本、调用链、配置项、错误类型后，按 `docs/ARCHITECTURE.md` §9 同步更新该文档。**
 
 ## 4. 命名规范
 
@@ -63,6 +65,7 @@ README.md
 - [ ] 功能有可见验证：菜单 / 窗口能打开并跑通一次；核心逻辑至少有 1 个 EditMode 测试。
 - [ ] 满足上面 7 条红线（尤其 Key 安全、无占位、支持取消）。
 - [ ] 有改动说明（改了什么、为什么、风险/后续项），并已 `git diff` 自检。
+- [ ] 涉及脚本、调用链、配置或错误类型变更时，已同步 `docs/ARCHITECTURE.md`（时间线 / 脚本说明 / 调用流程）。
 - [ ] 按任务粒度提交并推送到 `origin/main`。
 
 ## 7. 和 AI 协作时
@@ -80,4 +83,4 @@ README.md
 - **JsonUtility 限制**：只支持对象，数组 / 空 body 会抛 `ArgumentException`（要 try/catch 归为 `ParseError`）；DTO 字段名必须与接口 JSON 键一致，不遵守 `_camelCase`。
 
 ---
-_变更记录：v0.0 项目初始化草稿（2026-12-15）→ v0.1 补全环境、命名、目录边界、红线与验收（2026-12-17）→ v0.2 更新 Key 存储与三级优先级、网络红线（http/https、禁止重定向、失败转 LLMResult、Abort 主线程）、测试全量要求、新增「已知坑」（2026-12-22，W2-06）。_
+_变更记录：v0.0 项目初始化草稿（2026-12-15）→ v0.1 补全环境、命名、目录边界、红线与验收（2026-12-17）→ v0.2 更新 Key 存储与三级优先级、网络红线（http/https、禁止重定向、失败转 LLMResult、Abort 主线程）、测试全量要求、新增「已知坑」（2026-12-22，W2-06）→ v0.2 补充 `docs/ARCHITECTURE.md` 目录与验收同步项（2026-12-22）。_
