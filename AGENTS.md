@@ -1,7 +1,7 @@
-# AGENTS.md — 项目约定 v0.1
+# AGENTS.md — 项目约定 v0.2
 
 > 任何 AI（Cursor / Copilot / 其他助手）在本仓库写代码前**先读本文件**。人也要照它 review。
-> 上次更新：2026-12-17（v0.1，首次定稿）。
+> 上次更新：2026-12-22（v0.2：Key 存储、网络红线、测试与已知坑）。
 
 ## 1. 项目是什么
 
@@ -18,7 +18,7 @@
 | 程序集 | 仅 Editor 侧（`Assets/Editor/` → `Assembly-CSharp-Editor`）；**不涉及热更**（无 HybridCLR / YooAsset），不引入第三方 DLL，除非先讨论并说明理由 |
 | 命名空间 | 根 `UnityAiAssistant`，按层：`UnityAiAssistant.Editor.Core` / `.Tools` / `.UI` |
 | AI 编码工具 | Cursor；LLM 走 **OpenAI 兼容接口**（默认 DeepSeek，`baseUrl` / `model` 可配置） |
-| 测试 | Unity Test Framework 1.1.33（EditMode 测试放 `Assets/Tests/Editor/`） |
+| 测试 | Unity Test Framework 1.1.33：EditMode 测试放 `Assets/Tests/Editor/`（编入 `Assembly-CSharp-Editor`，无需 asmdef）；**改完代码/提示文案/错误信息后全量 Run All** |
 
 ## 3. 目录结构
 
@@ -49,12 +49,12 @@ README.md
 
 ## 5. 禁止事项（红线）
 
-1. **密钥不入库**：API Key 只从 `UserSettings/ai-assistant.local.json`（已 gitignore）或环境变量读取，代码、注释、日志里都不得出现真实 Key；提交前看 diff。
+1. **密钥不入库**：API Key 只从环境变量 `DEEPSEEK_API_KEY`、设置页「临时使用」的会话内 Key（仅内存）、仓库外本地配置 `%APPDATA%\UnityAiAssistant\ai-assistant.json`（路径存 EditorPrefs，可改）或旧版 `UserSettings/ai-assistant.local.json`（已 gitignore，回退用）读取，优先级按此顺序；代码、注释、日志、测试、文档里都不得出现真实 Key，禁止打印 `Authorization` 头；提交前看 diff 并 `git grep -nE "sk-[A-Za-z0-9]{10,}"` 自查。
 2. **AI 改动前先 commit**：工作区不干净时不接受 AI 批量改写。
 3. **生成的脚本 / 文件操作不自动执行**：写文件、改场景物体、批量重命名前必须弹窗确认，并调用 `Undo.RegisterCompleteObjectUndo` 支持撤销。
 4. **不写占位代码**：不留 `TODO` / `NotImplementedException` / 假数据冒充结果；交付必须能编译。
 5. **不臆造 API**：只用 Unity 2022.3 真实存在的 API；旧 API 用新写法（`FindObjectOfType` → `FindFirstObjectByType`）。不确定就先说明假设。
-6. **不阻塞编辑器主线程**：网络请求一律异步（`HttpClient` / `UnityWebRequest` 均可，流式用 SSE 增量解析），支持 `CancellationToken`；不得在 `OnGUI` / `Update` 里发请求或每帧产生大块 GC 分配。
+6. **不阻塞编辑器主线程**：网络请求一律异步（`HttpClient` / `UnityWebRequest` 均可，流式用 SSE 增量解析），支持 `CancellationToken`；不得在 `OnGUI` / `Update` 里发请求或每帧产生大块 GC 分配。补充（W2-05 审查后）：`baseUrl` 仅允许 `http/https`；禁止自动跟随重定向（`redirectLimit = 0`，避免 `Authorization` 头被带到其他主机）；网络 / HTTP / 解析 / 发送阶段失败统一转成 `LLMResult`，不向调用方抛异常（参数校验除外）；`UnityWebRequest.Abort()` 只能在主线程调用。
 7. **不改 `Packages/manifest.json`、`ProjectSettings/`**，除非任务明确要求且说明影响。
 
 ## 6. 什么算完成（验收标准）
@@ -71,5 +71,13 @@ README.md
 - 输出偏好：**完整文件（可直接替换）+ 关键注释 + 风险与注意事项**，不要零碎补丁。
 - 报错时给最小复现 + 完整报错原文；AI 修改后必须自己读 diff 再接受。
 
+## 8. 已知坑（持续更新，W2-06 起）
+
+- **Clash Verge 系统代理**：`verge-mihomo` 监听 7897、global 模式时，Unity 请求 `api.deepseek.com` 报 `HTTPS 证书校验失败（Unable to complete SSL connection）`；`curl` 走 7897 报 `curl: (35) schannel: failed to receive handshake`，直连正常。用 AI 助手前先关系统代理，或给 `DOMAIN-SUFFIX,deepseek.com,DIRECT` 规则。
+- **GitHub 推送**：直连不稳定（`Empty reply` / 超时 / `Connection was reset`）。优先走代理 `git -c "http.https://github.com.proxy=http://127.0.0.1:7897" push origin main`；失败再清掉 `HTTP_PROXY/HTTPS_PROXY` 环境变量后加 `-c "http.https://github.com.proxy="` 直连重试。
+- **Unity 日志噪音**：偶见 `Curl error 35: Cert verify failed` 与 `EditorUpdateCheck: 410`，属后台网络噪音，不影响工程与运行。
+- **改文案要全量跑测试**：测试会断言错误提示文本（W2-04 把 401 提示从旧路径改指设置页时漏改 `BuildHttpErrorMessage_401_PointsToApiKey`，W2-05 全量 Run All 才发现）。
+- **JsonUtility 限制**：只支持对象，数组 / 空 body 会抛 `ArgumentException`（要 try/catch 归为 `ParseError`）；DTO 字段名必须与接口 JSON 键一致，不遵守 `_camelCase`。
+
 ---
-_变更记录：v0.0 项目初始化草稿（2026-12-15）→ v0.1 补全环境、命名、目录边界、红线与验收（2026-12-17）。_
+_变更记录：v0.0 项目初始化草稿（2026-12-15）→ v0.1 补全环境、命名、目录边界、红线与验收（2026-12-17）→ v0.2 更新 Key 存储与三级优先级、网络红线（http/https、禁止重定向、失败转 LLMResult、Abort 主线程）、测试全量要求、新增「已知坑」（2026-12-22，W2-06）。_
