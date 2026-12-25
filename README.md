@@ -14,7 +14,7 @@
 Assets/              Unity 资源（脚本、场景、编辑器扩展）
   Editor/Core/        LLMClient、LLMConfig、LLMResult、SseParser、SseDownloadHandler
   Editor/UI/          AI 助手聊天窗口、设置窗口
-  Tests/Editor/       EditMode 测试（53 个）
+  Tests/Editor/       EditMode 测试（60 个）
   Scenes/             默认场景 SampleScene
 Packages/            包依赖清单（manifest.json）
 ProjectSettings/     Unity 工程设置
@@ -43,4 +43,4 @@ Unity Hub → Projects → Add → 选择本目录（或在 `F:\Projects\unity-a
 
 本项目对应 8 周「Unity × AI」学习计划（2026-12-16 ~ 2027-02-09），
 **第 1、2 周已完成（12-22 提前收官）**：编辑器内已跑通「提问 → 请求 → 回复 / 可读报错 / 可取消 / Key 安全存储」的最小闭环。
-**第 3 周进行中**：W3-01 已接入 SSE 流式输出（回复逐字显示），53 个 EditMode 测试全绿；下一步 W3-02 停止按钮与请求取消。
+**第 3 周进行中**：W3-01 已接入 SSE 流式输出（回复逐字显示），W3-02 已实现「停止」主按钮（点击后中止请求、保留已输出内容、可再次发送），60 个 EditMode 测试全绿；下一步 W3-03 System Prompt 与输出格式约定。

@@ -1,7 +1,7 @@
 # 项目说明与架构（从建项到当前）
 
 > 仓库：`unity-ai-editor-assistant`  
-> 最后更新：2026-12-25 ｜ 对应代码状态：`36a5f20` ｜ 阶段：第 3 周进行中（W3-01 完成，共 53 个测试）  
+> 最后更新：2026-12-25 ｜ 对应代码状态：`f20b3b7` ｜ 阶段：第 3 周进行中（W3-01、W3-02 完成，共 60 个测试）  
 > 维护约定：本文档只写**已经发生的事实**；每次任务收尾按 [§9 维护清单](#9-如何扩展本文档维护约定) 补充。新增/修改脚本、调用链、配置项、错误类型后必须同步本文件。
 
 ## 目录
@@ -13,7 +13,7 @@
 | [3. 目录结构](#3-目录结构) | 每个目录 / 文件的用途 | 找文件 |
 | [4. 改动时间线](#4-改动时间线从建项开始) | 建项至今每次提交改了什么 | 回顾 / 交接 |
 | [5. 架构与模块职责](#5-架构与模块职责) | 分层、依赖、模块关系 | 改代码前 |
-| [6. 代码调用流程](#6-代码调用流程) | 发送、配置、重试、取消、设置页 | 调试 / 面试讲流程 |
+| [6. 代码调用流程](#6-代码调用流程) | 发送、配置、重试、取消、停止按钮、设置页 | 调试 / 面试讲流程 |
 | [7. 脚本说明](#7-脚本说明) | 每个脚本的职责、成员、调用关系 | 改某个脚本前 |
 | [8. 配置、外部接口与日志](#8-配置外部接口与日志) | 配置文件、请求体、Console 日志 | 排查请求问题 |
 | [9. 如何扩展本文档](#9-如何扩展本文档维护约定) | 补充模板与检查清单 | 每次任务收尾 |
@@ -40,14 +40,14 @@
 
 **是什么**：在 Unity Editor 中接入大模型（LLM）的编辑器工具。当前已实现「在编辑器窗口里向 DeepSeek（OpenAI 兼容接口）提问并显示回复」的最小闭环；后续向代码审查、生成 Editor 脚本、Tool Calling 驱动编辑器操作扩展。
 
-**当前能力（截至 2026-12-25，W3-01）**：
+**当前能力（截至 2026-12-25，W3-02）**：
 
 - 菜单 `Window/AI 助手` 打开聊天窗口：输入问题 → **流式**请求（SSE，`stream:true`）→ 回复逐块追加显示 → 结束显示 token 用量；非流式 `SendChatAsync` 仍保留可用。
 - 失败可读：超时 / 网络 / 401 / 402 / 429 / 5xx / 解析失败 / 未配置 / 取消，分类给出中文提示。
 - 自动重试：对临时性错误按 1s、2s 退避重试，最多重试 2 次（共 3 次尝试）；流式下只在**尚未输出任何内容前**失败才重试。
-- 请求可取消：请求中可点「取消」，关闭窗口自动取消；流式取消时保留已输出内容。
+- 请求可停止：请求中主按钮变为「停止」，点击后下一帧中止 UnityWebRequest 并保留已输出内容，按钮恢复后可立即再次发送；关闭窗口自动取消。
 - API Key 安全存储：环境变量 / 设置页临时 Key（仅内存）/ 仓库外本地配置三级优先，另有旧位置回退；界面只显示掩码。
-- 53 个 EditMode 测试全绿；不进入 Player 构建（仅 Editor 程序集）。
+- 60 个 EditMode 测试全绿；不进入 Player 构建（仅 Editor 程序集）。
 
 **边界与技术栈**：
 
@@ -80,12 +80,13 @@ unity-ai-editor-assistant/
 │  │  └─ UI/                        # EditorWindow 面板
 │  │     ├─ AIAssistantWindow.cs           # 聊天窗口 Window/AI 助手
 │  │     └─ AIAssistantSettingsWindow.cs   # 设置窗口 Window/AI 助手设置
-│  ├─ Tests/Editor/                 # EditMode 测试（53 个）
+│  ├─ Tests/Editor/                 # EditMode 测试（60 个）
 │  │  ├─ LLMClientTests.cs          # 8 个：请求体（含 stream:true）/ 响应解析 / 错误体提取
 │  │  ├─ LLMConfigTests.cs          # 3 个：配置文件读取与校验
 │  │  ├─ LLMErrorHandlingTests.cs   # 16 个：状态码 / 中文提示 / 网络错误 / 重试判定
 │  │  ├─ LLMConfigSecurityTests.cs  # 14 个：Key 优先级 / 保存删除 / 掩码 / 路径偏好
-│  │  └─ SseParserTests.cs          # 12 个：分块/跨块行/UTF-8 汉字跨块/usage/[DONE]/错误块
+│  │  ├─ SseParserTests.cs          # 12 个：分块/跨块行/UTF-8 汉字跨块/usage/[DONE]/错误块
+│  │  └─ AIAssistantWindowTests.cs  # 7 个：主按钮状态机（发送/停止/正在停止）与停止文案
 │  └─ Scenes/SampleScene.unity      # 默认场景（未使用）
 ├─ Packages/manifest.json           # 包依赖（含 cursor 集成、test-framework 1.1.33）
 ├─ ProjectSettings/                 # Unity 工程设置（按红线不随意修改）
@@ -114,7 +115,7 @@ unity-ai-editor-assistant/
 ## 4. 改动时间线（从建项开始）
 
 > 日期均为**实际提交日期**（与八周计划表里的「计划周日期」不同：第 2 周提前在 12-21 ~ 12-22 完成）。  
-> 统计：建项至今共 24 次提交（第 1 周 8 次 + 第 2 周前环境准备 3 次 + 第 2 周 10 次 + 文档与口径 2 次 + W3-01 1 次）。
+> 统计：建项至今共 27 次提交（第 1 周 8 次 + 第 2 周前环境准备 3 次 + 第 2 周 10 次 + 文档与口径 2 次 + W3-01 2 次 + W3-02 2 次）。
 
 ### 4.1 总览
 
@@ -124,7 +125,7 @@ unity-ai-editor-assistant/
 | 第 2 周前环境准备 | 2026-12-19 | 3 | `com.boxqkrtm.ide.cursor`、场景同步、`.cursorignore` |
 | 第 2 周（最小闭环） | 2026-12-21 ~ 12-22 | 10 | EditorWindow、LLMClient、超时/重试、Key 安全存储与设置页、Code Review 修复、周复盘（8 次任务提交 + 2 次口径修正提交） |
 | 本文档与口径 | 2026-12-22 | 2 | 新增 `docs/ARCHITECTURE.md` 并同步入口；周复盘模板不再统计工时 |
-| 第 3 周（交互升级，进行中） | 2026-12-25 | 1 | W3-01 SSE 流式输出：`SseParser`、`SseDownloadHandler`、`SendChatStreamAsync`、窗口逐字显示（测试 40 → 53） |
+| 第 3 周（交互升级，进行中） | 2026-12-25 | 4 | W3-01 SSE 流式输出（`SseParser`、`SseDownloadHandler`、`SendChatStreamAsync`、逐字显示，测试 40 → 53）；W3-02 停止按钮与请求取消（主按钮「发送 / 停止 / 正在停止…」切换、停止耗时日志、测试 53 → 60） |
 
 ### 4.2 建项与第 1 周（2026-12-17 ~ 12-19）
 
@@ -181,8 +182,9 @@ unity-ai-editor-assistant/
 | 提交 | 时间 | 任务 | 改动要点 | 影响脚本 / 文件 |
 |---|---|---|---|---|
 | `36a5f20` | 12-25 15:46 | W3-01 | 接入 SSE 流式输出：新增 `SseParser`（字节缓冲按行解码，处理 `delta.content` / `finish_reason` / `usage` / `[DONE]` / error 块 / 非法 JSON）与 `SseDownloadHandler`（`DownloadHandlerScript` 收字节 → 喂解析器 → 事件入队）；`LLMClient` 新增 `SendChatStreamAsync`（`stream:true`、空闲超时、输出前才重试、每帧合并增量）；窗口改为流式追加显示；新增 `SseParserTests` 12 个 + 请求体 `stream:true` 1 个（累计 53）；抓包与分析见 `docs/practice/W3-01-sse-sample.txt`、`W3-01-sse-notes.md` | `SseParser.cs`、`SseDownloadHandler.cs`、`LLMClient.cs`、`AIAssistantWindow.cs`、`SseParserTests.cs`、`LLMClientTests.cs`、`docs/practice/W3-01-*` |
+| `f20b3b7` | 12-25 16:02 | W3-02 | 停止按钮与请求取消：窗口「发送 / 停止 / 正在停止…」合并为同一主按钮（`GetPrimaryButtonState` 状态机）；点击停止 → `RequestStop()` 置位取消令牌并开始计时 → 下一帧 `LLMClient` 主线程 `Abort()` 并打印含块数/字符数/耗时的取消日志；取消后输出 `[已停止] 请求已中止，已保留已输出内容（N 字符）。`；`finally` 恢复「发送」并打印「点击停止到结束耗时 X ms」；新增 `AIAssistantWindowTests` 7 个（累计 60） | `AIAssistantWindow.cs`、`LLMClient.cs`、`AIAssistantWindowTests.cs` |
 
-**这一阶段解决了什么**：把「整段回复等完才显示」改成「逐字出现」，首字延迟从数秒降到网络首包到达即可显示；同时验证了流式特有的三个边界——UTF-8 汉字跨块不乱码、长回答按「空闲超时」而不是总时长切断、已输出内容后失败不重试。
+**这一阶段解决了什么**：把「整段回复等完才显示」改成「逐字出现」，首字延迟从数秒降到网络首包到达即可显示；同时验证了流式特有的三个边界——UTF-8 汉字跨块不乱码、长回答按「空闲超时」而不是总时长切断、已输出内容后失败不重试。W3-02 把「取消」从附属小按钮升级为正式的主按钮切换：点击后真正 `Abort` 断开连接（服务端随之停止生成，不再消耗 token），已输出内容不回滚，Console 用「点击停止到结束耗时 X ms」给出可验收的 1 秒内结束依据，按钮随即恢复为「发送」可再次发送。
 
 ---
 
@@ -194,7 +196,7 @@ unity-ai-editor-assistant/
 ┌───────────────────────────── UI 层（UnityAiAssistant.Editor.UI）──────────────────────────────┐
 │  AIAssistantWindow.cs                      AIAssistantSettingsWindow.cs                       │
 │  菜单 Window/AI 助手                        菜单 Window/AI 助手设置                              │
-│  输入 / 发送 / 取消 / 清空 / 输出区            当前状态 / 临时 Key / 保存 / 删除 / 路径 / 迁移    │
+│  输入 / 发送·停止 / 清空 / 输出区            当前状态 / 临时 Key / 保存 / 删除 / 路径 / 迁移    │
 └───────────────┬────────────────────────────────────────────────┬──────────────────────────────┘
                 │ 调用（读取配置、发请求、展示结果）                │ 调用（读取/修改配置）
                 ▼                                                ▼
@@ -232,7 +234,7 @@ unity-ai-editor-assistant/
 | `LLMResult` | 承载一次调用的结果（成功内容 / token / 错误类别 / 尝试次数） | 不做 I/O、不管状态机 |
 | `SseParser` | 把任意切分的 SSE 字节流解析成 `Delta` / `Done` 事件，并收集 `usage` / `finish_reason` / 错误 | 不碰网络、不碰 UnityAPI 之外的线程或界面，不发回调 |
 | `SseDownloadHandler` | `DownloadHandlerScript` 子类：`ReceiveData` 收字节 → 喂 `SseParser` → 事件入队（加锁）；保留前 4KB 原始文本供错误提取 | 不解析业务语义、不调用 UI |
-| `AIAssistantWindow` | 交互：输入、按钮状态、取消、输出区、生命周期（关窗取消） | 不解析 JSON、不拼请求体 |
+| `AIAssistantWindow` | 交互：输入、主按钮状态机（发送 / 停止 / 正在停止…）、取消、输出区、生命周期（关窗取消） | 不解析 JSON、不拼请求体 |
 | `AIAssistantSettingsWindow` | 交互：展示配置状态与来源、输入 Key、保存/删除/迁移/改路径 | 不直接读写文件（全部委托 `LLMConfig`） |
 | 测试 | 锁定请求体格式、解析、错误分类、提示文案、Key 优先级与磁盘行为 | 不发真实网络请求 |
 
@@ -389,27 +391,34 @@ LLMConfig.Load()
 ### 6.4 取消流程
 
 ```
-请求进行中：
-  用户点「取消」→ _requestCts.Cancel()
-  （或关闭窗口 → OnDisable() → _requestCts?.Cancel()）
+请求进行中（主按钮显示「停止」）：
+  用户点「停止」→ RequestStop()
+        ├─ _stopRequested = true；_stopStopwatch = Stopwatch.StartNew()
+        ├─ Debug.Log "[AI 助手] 用户点击停止，正在中止请求…"
+        ├─ _requestCts.Cancel()        // 置位取消令牌；下一帧 OnGUI 按钮显示「正在停止…」并禁用
+        └─ Repaint()
+  （或关闭窗口 → OnDisable() → _requestCts?.Cancel()，不打「用户点击停止」日志）
         │
         ▼
   LLMClient 主线程逐帧循环检测 cancellationToken.IsCancellationRequested
-        ├─ 请求等待阶段：Debug.Log "请求已取消。" → request.Abort()（主线程）→ Cancelled
+        ├─ 流式等待阶段（SendStreamOnceAsync）：request.Abort() → Debug.Log "[LLMClient] 流式请求已取消：…已中止 UnityWebRequest（发起后 X.XX 秒）。" → Cancelled
+        ├─ 非流式等待阶段（SendOnceAsync）：Debug.Log "请求已取消。" → request.Abort() → Cancelled
         ├─ 重试等待 Task.Delay 阶段：抛 OperationCanceledException → Catch → Cancelled
         └─ 循环结束后 / 每次重试开始前的预检查：直接 Cancelled
         │
         ▼
-  窗口 SendAsync 收到 Cancelled → AppendOutput("> 问题\n[已取消] 请求已取消。")
-  finally 还原按钮状态；若窗口已销毁（this == null）则不写 UI
+  窗口 SendAsync 收到 Cancelled → AppendOutput("[已停止] 请求已中止，已保留已输出内容（N 字符）。")
+  finally：记录停止耗时 → _isSending / _stopRequested 复位、CTS 置空并 Dispose
+           → 用户点过停止则 Debug.Log "[AI 助手] 请求已停止：点击停止到结束耗时 X ms，已保留 N 字符，按钮已恢复为「发送」。"
+           → Repaint() 恢复「发送」；若窗口已销毁（this == null）则不写 UI
 ```
 
 **设计要点**：
 
 - 取消动作**不在回调线程里执行**；`CancellationToken` 只被读取，`Abort()` 与 UI 更新都在 Unity 主线程（`await Task.Yield()` 之后）。
-- 等待最多延迟 1 帧（编辑器下一帧），即可感知取消。
-- 取消后保留已输入的问题与已有输出，按钮恢复可发送。
-- 流式（W3-01）：同一套「主线程逐帧检查」；取消时除 `Abort()` 外，窗口已通过 `onDelta` 显示的内容**不回滚**，只在末尾追加 `[已取消]`（流程见 §6.6）。
+- 等待最多延迟 1 帧（编辑器下一帧），即可感知取消；`Abort()` 会断开底层连接，服务端随之停止生成，不会继续消耗 token。
+- 取消后保留已输入的问题与已有输出，主按钮恢复为「发送」可立即再次发送；点击停止后按钮先切到「正在停止…」并禁用，避免连点。
+- 流式（W3-01 / W3-02）：同一套「主线程逐帧检查」；窗口已通过 `onDelta` 显示的内容**不回滚**，只在末尾追加 `[已停止]`；Console 的「点击停止到结束耗时 X ms」是验收「1 秒内结束」的直接依据（流程见 §6.6，交互见 §6.7）。
 
 ### 6.5 设置页操作流程（`Window/AI 助手设置`）
 
@@ -437,7 +446,8 @@ OnGUI() → DrawCurrentState → DrawEditorFields → DrawKeyActions → DrawPat
         ▼
 SendAsync(question)（AIAssistantWindow.cs）
   1. LLMConfig.Load() → 无效则输出 [配置错误] 并 return
-  2. _isSending = true；_requestCts = new CancellationTokenSource()
+  2. _isSending = true；_stopRequested = false；_stopStopwatch = null
+     _requestCts = new CancellationTokenSource()
      AppendOutput("> 问题\n")；Repaint()                  // 标题先落，增量紧跟其后
   3. await client.SendChatStreamAsync(question, delta => AppendOutput(delta), token)
         │
@@ -454,7 +464,7 @@ SendChatStreamAsync(prompt, onDelta, ct)（LLMClient.cs）
         │     │     ├─ DispatchStreamEvents(handler, onDelta, content, ref deltaCount)
         │     │     │     └─ handler.DrainEvents() → 同帧多个 Delta 合并成一次 onDelta
         │     │     ├─ handler.ReceivedBytes 有增长 → 记录 lastActivitySeconds
-        │     │     ├─ ct 已取消 → request.Abort() → Cancelled
+        │     │     ├─ ct 已取消 → request.Abort() → Debug.Log(FormatStreamCancelLog) → Cancelled
         │     │     ├─ 距上次收到新字节 ≥ 30s → timedOut → Abort() → break
         │     │     └─ await Task.Yield()
         │     ├─ 循环后再 DispatchStreamEvents 一次（补 [DONE] / usage 所在帧）
@@ -474,9 +484,10 @@ SendChatStreamAsync(prompt, onDelta, ct)（LLMClient.cs）
   4. 回到 SendAsync（续体在主线程）
         ├─ this == null → 窗口已关闭，return
         ├─ 成功 → 追加「（tokens: prompt=..., completion=..., total=...）」+ 空行
-        ├─ Cancelled → 追加「[已取消] 请求已取消。」（已输出文本保留）
+        ├─ Cancelled → 追加「[已停止] 请求已中止，已保留已输出内容（N 字符）。」（已输出文本保留）
         └─ 其他失败 → 追加「[请求失败] 原因（共尝试 N 次）」
-  5. finally：_requestCts 置空并 Dispose；_isSending = false；Repaint()
+  5. finally：记录停止耗时；_requestCts 置空并 Dispose；_isSending / _stopRequested 复位
+     用户点过停止则 Debug.Log "[AI 助手] 请求已停止：点击停止到结束耗时 X ms，已保留 N 字符，按钮已恢复为「发送」。"；Repaint()
 ```
 
 **流式相关的方法 / 类型**：
@@ -490,13 +501,44 @@ SendChatStreamAsync(prompt, onDelta, ct)（LLMClient.cs）
 | 5 | `SseDownloadHandler` | `SseDownloadHandler` | `ReceiveData` → `SseParser.Feed` → 事件入队；`CompleteContent` → `Complete()`；`DrainEvents()` 取走 |
 | 6 | `SseParser.Feed` / `Complete` | `SseParser` | 字节缓冲按 `\n` 切行、UTF-8 整行解码、解析 `data:` 行；处理 `[DONE]`、`usage`、`error` 块 |
 | 7 | `AppendOutput(delta)` | `AIAssistantWindow` | 每个增量块直接追加到输出区并重绘 |
+| 8 | `RequestStop()` / `GetPrimaryButtonState()` | `AIAssistantWindow` | 点击停止：置位取消令牌 + 计时；主按钮状态机（发送 / 停止 / 正在停止…） |
 
 **流式下的超时 / 重试 / 取消规则**：
 
 - **空闲超时**：只统计「多久没收到新字节」，默认 30 秒；长回答只要持续有数据就不会被切断。
 - **重试条件**：成功、不可重试错误、最后一次、**或已向界面输出过任意增量** → 不再重试，避免半截回答重复。
-- **取消**：与 §6.4 相同的主线程逐帧检查；取消时 `Abort()` 并返回 `Cancelled`，窗口保留已输出内容，再追加 `[已取消]`。
+- **取消**：与 §6.4 相同的主线程逐帧检查；取消时 `Abort()` 并返回 `Cancelled`，`LLMClient` 打印取消日志，窗口保留已输出内容再追加 `[已停止]`（交互见 §6.7）。
 - **截断判定**：连接正常关闭但没有 `[DONE]` 也没有 `finish_reason` → 有内容按 `ParseError` 提示且保留，无内容按 `NetworkError`。
+
+### 6.7 停止按钮与取消交互（W3-02）
+
+主按钮（操作栏右侧，位于「设置…」与「清空」之间）由 `GetPrimaryButtonState(isSending, stopRequested, hasInput)` 计算，三态切换：
+
+| 状态 | 条件 | 文案 | 可点 | 点击动作 |
+|---|---|---|---|---|
+| 空闲 | `!_isSending` | 发送 | 输入非空时可点 | `Send()` → `SendAsync(question)` |
+| 请求中 | `_isSending && !_stopRequested` | 停止 | 始终可点（输入为空也能停） | `RequestStop()` |
+| 正在停止 | `_isSending && _stopRequested` | 正在停止… | 禁用（防连点） | — |
+
+```
+点击「停止」→ RequestStop()
+  1. _stopRequested = true；_stopStopwatch = Stopwatch.StartNew()
+  2. Debug.Log "[AI 助手] 用户点击停止，正在中止请求…"
+  3. _requestCts.Cancel() → Repaint()           // 界面立刻显示「正在停止…」并禁用
+  4. 下一帧：LLMClient 逐帧循环发现取消 → request.Abort()
+       → Debug.Log "[LLMClient] 流式请求已取消：已收到 N 个增量块、M 字符，已中止 UnityWebRequest（发起后 X.XX 秒）。"
+  5. SendAsync 收到 Cancelled → 追加 "[已停止] 请求已中止，已保留已输出内容（N 字符）。"
+       （尚未收到任何内容时文案为「请求已中止（尚未收到回复内容）。」）
+  6. finally：计算耗时 → 复位状态 → Debug.Log "[AI 助手] 请求已停止：点击停止到结束耗时 X ms，已保留 N 字符，按钮已恢复为「发送」。"
+       → Repaint()：主按钮恢复「发送」，输入框内容保留，可直接再次发送
+```
+
+**验收口径（2026-12-25 Unity 窗口实测通过）**：
+
+- 点击「停止」后请求在下一帧结束（Console 的「点击停止到结束耗时 X ms」应远小于 1000 ms），且 `[LLMClient]` 日志确认 `UnityWebRequest` 已中止。
+- 已输出内容保留，末尾追加 `[已停止]` 说明；按钮恢复为「发送」，可立即再次发送。
+- 关闭窗口（`OnDisable`）仍会自动取消请求，但不打印「用户点击停止」相关日志。
+- 纯逻辑（按钮三态、停止文案）由 `AIAssistantWindowTests` 7 个测试覆盖；真实网络中断需在 Unity 窗口中手工验收。
 
 ---
 
@@ -506,18 +548,19 @@ SendChatStreamAsync(prompt, onDelta, ct)（LLMClient.cs）
 
 | 脚本 | 层 | 命名空间 | 行数 | 职责 | 测试数 |
 |---|---|---|---|---|---|
-| `Assets/Editor/Core/LLMClient.cs` | Core | `UnityAiAssistant.Editor.Core` | 778 | LLM 请求（普通 / 流式 SSE）、超时、重试、取消、响应解析与错误文案 | 8 + 16（间接） |
+| `Assets/Editor/Core/LLMClient.cs` | Core | `UnityAiAssistant.Editor.Core` | 786 | LLM 请求（普通 / 流式 SSE）、超时、重试、取消、响应解析与错误文案 | 8 + 16（间接） |
 | `Assets/Editor/Core/LLMConfig.cs` | Core | `UnityAiAssistant.Editor.Core` | 369 | 配置读取/保存/校验、Key 优先级、掩码、路径 | 3 + 14 |
 | `Assets/Editor/Core/LLMResult.cs` | Core | `UnityAiAssistant.Editor.Core` | 111 | 调用结果不可变对象、错误枚举、重试判定 | 覆盖于上述测试 |
 | `Assets/Editor/Core/SseParser.cs` | Core | `UnityAiAssistant.Editor.Core` | 323 | SSE 增量解析（字节缓冲、Delta/Done 事件、usage、错误块） | 12 |
 | `Assets/Editor/Core/SseDownloadHandler.cs` | Core | `UnityAiAssistant.Editor.Core` | 143 | `DownloadHandlerScript`：收字节 → 喂解析器 → 事件入队；保留前 4KB 原文 | 间接（经 `SseParserTests` / `LLMClient`） |
-| `Assets/Editor/UI/AIAssistantWindow.cs` | UI | `UnityAiAssistant.Editor.UI` | 245 | 聊天窗口：输入、发送/取消/清空、流式输出区 | — |
+| `Assets/Editor/UI/AIAssistantWindow.cs` | UI | `UnityAiAssistant.Editor.UI` | 344 | 聊天窗口：输入、发送/停止主按钮、流式输出区 | 7（纯逻辑） |
 | `Assets/Editor/UI/AIAssistantSettingsWindow.cs` | UI | `UnityAiAssistant.Editor.UI` | 368 | 设置窗口：Key 状态与来源、临时 Key、保存/删除/迁移/路径 | — |
 | `Assets/Tests/Editor/LLMClientTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 86 | 请求体拼装（含 `stream:true`）、响应解析、错误体提取 | 8 |
 | `Assets/Tests/Editor/LLMConfigTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 73 | 本地配置文件读取与校验 | 3 |
 | `Assets/Tests/Editor/LLMErrorHandlingTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 181 | 状态码映射、中文提示、网络错误翻译、重试判定、构造参数 | 16 |
 | `Assets/Tests/Editor/LLMConfigSecurityTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 266 | Key 优先级、保存/删除、掩码、`baseUrl` 协议、路径偏好 | 14 |
 | `Assets/Tests/Editor/SseParserTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 226 | SSE 单块/跨块/跨行/汉字 UTF-8 跨块、`[DONE]`、usage、error 块、非法 JSON、CRLF | 12 |
+| `Assets/Tests/Editor/AIAssistantWindowTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 80 | 主按钮状态机（发送 / 停止 / 正在停止…）、停止提示文案 | 7 |
 | `docs/practice/w1-05-ask.ps1` / `.sh` | 练习脚本 | — | — | W1-05 手动 curl 测试（不参与 Unity 编译） | — |
 | `docs/practice/W1-04-review-sample.cs` | 练习素材 | — | — | W1-04 审查练习用坏代码（不参与编译） | — |
 
@@ -547,8 +590,9 @@ SendChatStreamAsync(prompt, onDelta, ct)（LLMClient.cs）
 |---|---|---|
 | `SendChatAsync(string prompt, CancellationToken)` | public async | 主入口（非流式）：参数/配置/预取消检查 → 拼请求体 → 打日志 → 重试循环 → 返回带 `Attempts` 的 `LLMResult` |
 | `SendChatStreamAsync(string prompt, Action<string> onDelta, CancellationToken)` | public async | W3-01 流式主入口：`stream:true` 请求体；包装 `onDelta` 记录 `anyDeltaDelivered`；重试循环（**已输出过内容后不再重试**）；返回最终 `LLMResult`（`Content` 为完整文本） |
-| `SendStreamOnceAsync(url, json, onDelta, token)` | private async | 单次流式请求：`SseDownloadHandler` + `timeout = 0`；逐帧 `DispatchStreamEvents` → 检测新字节 → 取消 / 空闲超时 → `Abort()` / `await Task.Yield()`；最后 `HandleStreamResponse` |
+| `SendStreamOnceAsync(url, json, onDelta, token)` | private async | 单次流式请求：`SseDownloadHandler` + `timeout = 0`；逐帧 `DispatchStreamEvents` → 检测新字节 → 取消 / 空闲超时 → `Abort()` / `await Task.Yield()`；取消时 `Abort()` 后打取消日志；最后 `HandleStreamResponse` |
 | `DispatchStreamEvents(handler, onDelta, content, ref deltaCount)` | private static | 取出队列事件；把同帧多个 `Delta` 合并成一次 `onDelta`，同时累加 `content` 与 `deltaCount` |
+| `FormatStreamCancelLog(deltaCount, contentLength, elapsedSeconds)` | private static | W3-02：流式取消日志（已收增量块 / 字符数 / 是否已中止 / 发起后耗时） |
 | `HandleStreamResponse(request, handler, content, deltaCount)` | private | `Success`：接口 error → `ServerError`、非法 JSON → `ParseError`、完成（`IsDone` 或 `FinishReason`）→ 成功、有内容未完成 → `ParseError`、无内容未完成 → `NetworkError`；`ProtocolError` 与网络错误复用普通分类 |
 | `SendOnceAsync(url, json, token)` | private async | 单次请求（非流式）：`redirectLimit = 0`；`timeout = _timeoutSeconds`；逐帧 `while (!operation.isDone)` 检查取消与 Stopwatch 超时；超时/取消时在主线程 `Abort()`；否则 `HandleResponse` |
 | `HandleResponse(UnityWebRequest)` | private | `Success` → `ParseResponse`；`ProtocolError` → 状态码分类 + 错误体提取 + 中文提示；其余 → 网络错误分类与翻译 |
@@ -575,6 +619,7 @@ SendChatStreamAsync(prompt, onDelta, ct)（LLMClient.cs）
 - 日志前缀 `[LLMClient]`；会打印请求体（不含 Key）与结果；**永远不要打印 `Authorization` 头**。
 - 新增错误类型时同步：`LLMResult.ErrorKind`、`LLMResult.IsRetryable`、`ClassifyHttpStatus` / `BuildHttpErrorMessage` 或网络分支、测试、本表格。
 - 流式（W3-01）：`SendChatStreamAsync` 的 `onDelta` **只在主线程**调用（逐帧 `Task.Yield` 后分发），不要在窗口回调里做重活，直接追加文本即可。
+- 取消（W3-02）：`Abort()` 必须在主线程调用（逐帧循环里检查 token 后执行），不要在 `CancellationToken.Register` 回调里直接 `Abort()`；取消日志统一走 `FormatStreamCancelLog`。
 - 流式下 `request.timeout = 0`，超时全靠逐帧循环的「空闲超时」；改超时逻辑时同时看 `SendStreamOnceAsync` 与 `SendOnceAsync`。
 - 流式失败重试只在 `anyDeltaDelivered == false` 时发生；新增状态时保持该条件，避免半截回答重复。
 - `SendWebRequest()` 后不要用阻塞式 `while (!isDone)`，必须 `await Task.Yield()` 让出主线程。
@@ -672,8 +717,17 @@ SendChatStreamAsync(prompt, onDelta, ct)（LLMClient.cs）
 | `_inputText` | `string` | 用户输入的问题 |
 | `_outputText` | `string` | 追加式输出记录 |
 | `_outputScroll` | `Vector2` | 输出区滚动位置 |
-| `_isSending` | `bool` | 是否正在请求（驱动按钮禁用 / 取消显示） |
+| `_isSending` | `bool` | 是否正在请求（驱动主按钮切换 / 「清空」禁用） |
+| `_stopRequested` | `bool` | W3-02：用户是否已点击「停止」、等待请求真正结束（驱动「正在停止…」禁用态） |
 | `_requestCts` | `CancellationTokenSource` | 当前请求的取消源 |
+| `_stopStopwatch` | `Stopwatch` | W3-02：「点击停止 → 请求结束」计时，仅用于 Console 验收日志 |
+
+**内部类型**（W3-02，供纯逻辑单测）：
+
+| 类型 | 说明 |
+|---|---|
+| `PrimaryButtonAction`（enum） | 主按钮点击动作：`None` / `Send` / `Stop` |
+| `PrimaryButtonState`（readonly struct） | 主按钮显示状态：`Label`、`Enabled`、`Action` |
 
 **方法**：
 
@@ -682,21 +736,25 @@ SendChatStreamAsync(prompt, onDelta, ct)（LLMClient.cs）
 | `Open()` | 菜单入口，打开/聚焦窗口并设最小尺寸 |
 | `OnGUI()` | 每帧渲染：标题与说明 → 输入区（含字数）→ 操作栏 → 输出区 |
 | `OnDisable()` | 窗口关闭时触发 `_requestCts?.Cancel()`，避免回写已销毁窗口 |
-| `DrawHeader()` / `DrawInputArea()` / `DrawActionBar()` / `DrawOutputArea()` | 各区块绘制；操作栏含「设置…」「请求中… / 取消」「发送」「清空」 |
+| `DrawHeader()` / `DrawInputArea()` / `DrawActionBar()` / `DrawOutputArea()` | 各区块绘制；操作栏为「设置…」+ 主按钮（发送 / 停止 / 正在停止…）+「清空」 |
+| `GetPrimaryButtonState(isSending, stopRequested, hasInput)` | internal static：计算主按钮三态（见 §6.7 表） |
+| `FormatStoppedMessage(receivedChars)` | internal static：停止提示文案；有内容 → 「请求已中止，已保留已输出内容（N 字符）。」，无内容 → 「请求已中止（尚未收到回复内容）。」 |
+| `RequestStop()` | 点击「停止」：置 `_stopRequested`、启动 `_stopStopwatch`、打日志、`_requestCts?.Cancel()`、`Repaint()`；不直接碰请求对象 |
 | `Send()` | 防重入、取 trim 后非空问题，`_ = SendAsync(question)` |
-| `SendAsync(question)` | 读配置 → 管状态与 CTS → 先写 `> 问题` → 等 `LLMClient.SendChatStreamAsync`（`delta` 回调里 `AppendOutput(delta)`）→ 按成功/取消/失败补 tokens 或状态行 → finally 恢复状态 |
+| `SendAsync(question)` | 读配置 → 管状态与 CTS → 先写 `> 问题` → 等 `LLMClient.SendChatStreamAsync`（`delta` 回调里累计 `receivedChars` 并 `AppendOutput(delta)`）→ 按成功/取消/失败补 tokens 或状态行 → finally 恢复状态并打印停止耗时日志 |
 | `AppendOutput(text)` | 追加文本、滚动到底部、重绘 |
 | `Clear()` | 清空输入/输出/滚动位置并刷新 |
 
 **交互规则**：
 
-- 发送按钮：输入为空或请求中时禁用；请求中显示「请求中…」与「取消」；请求中「清空」禁用。
+- 主按钮（W3-02）：空闲显示「发送」（输入为空禁用）；请求中显示「停止」（始终可点）；已点击停止等待返回时显示「正在停止…」并禁用。请求中「清空」禁用。
 - 配置无效时只输出 `[配置错误] ...`，不进入 `_isSending`，也不创建 CTS。
-- 请求成功显示回复 + `（tokens: prompt=..., completion=..., total=...）`；取消显示 `[已取消] 请求已取消。`；失败显示 `[请求失败] ...`，仅 `Attempts > 1` 时附 `（共尝试 N 次）`。
-- 流式（W3-01）：发送后先输出 `> 问题`，随后每个增量块直接追加；已输出过内容时，结束行前补一个换行；取消或中途失败时**已输出内容保留**，再追加 `[已取消]` / `[请求失败]`。
+- 请求成功显示回复 + `（tokens: prompt=..., completion=..., total=...）`；停止/取消显示 `[已停止] 请求已中止，已保留已输出内容（N 字符）。`；失败显示 `[请求失败] ...`，仅 `Attempts > 1` 时附 `（共尝试 N 次）`。
+- 流式（W3-01）：发送后先输出 `> 问题`，随后每个增量块直接追加；已输出过内容时，结束行前补一个换行；停止或中途失败时**已输出内容保留**，再追加 `[已停止]` / `[请求失败]`。
+- 停止后（W3-02）：输入框内容不清空，主按钮恢复为「发送」，可立即再次发送；Console 输出「点击停止到结束耗时 X ms」。
 - 窗口在请求期间关闭：`OnDisable` 取消；`SendAsync` 恢复后先判断 `this == null` 再决定是否写 UI。
 
-**维护注意**：不要在 `OnGUI` 中直接创建/发送请求或做重计算；新增按钮时同步更新禁用条件与 `_isSending` 状态恢复路径。
+**维护注意**：不要在 `OnGUI` 中直接创建/发送请求或做重计算；新增按钮时同步更新 `GetPrimaryButtonState`、禁用条件与 `finally` 状态恢复路径；改停止/取消文案时同步 `AIAssistantWindowTests`。
 
 ### 7.6 `AIAssistantSettingsWindow.cs`（设置窗口）
 
@@ -737,8 +795,9 @@ SendChatStreamAsync(prompt, onDelta, ct)（LLMClient.cs）
 | `LLMErrorHandlingTests.cs` | 16 | 401/402/429/5xx/400/404/422 分类；各状态码提示；`error.message` 追加；3xx HTTP 与网络层 redirect 提示；网络错误关键字分类；常见网络失败翻译；保留原始错误；`IsRetryable`；构造参数默认值与非法参数；`WithAttempts` 不丢数据 | **断言了提示文案**：改 401 / 域名 / 3xx 等文案后必须同步测试；构造参数测试覆盖 `timeoutSeconds <= 0`、`maxRetries < 0`、`retryBaseDelayMilliseconds < 0` |
 | `LLMConfigSecurityTests.cs` | 14 | 仅环境变量（无文件）可用；环境变量 > 会话 > 文件；文件 Key；缺文件/空 Key 报未配置；保存后读回；保存参数校验；非 http/https 读取被拒与保存被拒；掩码不泄全 Key；会话 Key 设置/清除；配置路径偏好与恢复默认；默认路径位于项目外 | `[TearDown]` 调 `ClearSessionApiKey()`；环境变量通过 `LoadFrom` 注入，不改真实环境；保存测试用临时路径 |
 | `SseParserTests.cs` | 12 | 单个/多个 `data:` 块；首块仅 `role`；一行被切到两次 `Feed`；**UTF-8 汉字字节跨块不乱码**；CRLF 与 `event:`/`id:` 等非 data 行；`finish_reason` + `usage`；`[DONE]` 后忽略后续字节；非法 JSON → `HasError` 非 API 错误；`error` 块 → `HasError` 且 `IsApiError`；`Complete()` 补无换行尾行；空数据/超长行 | 纯字符串/字节测试，不联网；使用 `Encoding.UTF8.GetBytes` 构造，可直接从 `W3-01-sse-sample.txt` 摘片段 |
+| `AIAssistantWindowTests.cs` | 7 | 主按钮状态机：空闲有/无输入、请求中、请求中且输入为空仍可停、已点停止 → 「正在停止…」禁用；停止文案：有内容报保留字数、无内容报尚未收到 | 只测 `AIAssistantWindow` 的 `internal static` 纯逻辑（不创建窗口、不联网）；改按钮文案或停止提示后同步 |
 
-**怎么跑**：Unity 菜单 `Window → General → Test Runner` → `EditMode` → `Run All`，应为 **53 passed**。根据 `AGENTS.md` 要求，改完代码、提示文案或错误信息后**全量跑一遍**。
+**怎么跑**：Unity 菜单 `Window → General → Test Runner` → `EditMode` → `Run All`，应为 **60 passed**。根据 `AGENTS.md` 要求，改完代码、提示文案或错误信息后**全量跑一遍**。
 
 **扩展测试约定**：新测试放对应文件（或按新主题新建文件并在此表加行）；不读真实 Key、不写仓库目录、不依赖网络；涉及 `internal` 成员可直接调用（同一程序集 `Assembly-CSharp-Editor`）。
 
@@ -893,7 +952,9 @@ data: [DONE]
 | `[AI 助手] 发送时发生未预期异常：...` | 窗口侧兜底异常（正常不应出现） | Error |
 | `[LLMClient] POST {url}（流式）` + `请求体: {...}` | 流式请求开始（**不含 Key**） | Log |
 | `[LLMClient] 流式请求成功：prompt_tokens=...，completion_tokens=...，total_tokens=...，增量块=N，共 M 字符` | 流式完成与用量 | Log |
-| `[LLMClient] 流式请求已取消（已收到 N 个增量块，M 字符）。` | 流式取消（窗口仍保留已输出内容） | Log |
+| `[LLMClient] 流式请求已取消：已收到 N 个增量块、M 字符，已中止 UnityWebRequest（发起后 X.XX 秒）。` | 流式取消（`Abort()` 后打印；窗口仍保留已输出内容） | Log |
+| `[AI 助手] 用户点击停止，正在中止请求…` | 用户点击「停止」、置位取消令牌 | Log |
+| `[AI 助手] 请求已停止：点击停止到结束耗时 X ms，已保留 N 字符，按钮已恢复为「发送」。` | 停止流程结束（「耗时」应远小于 1000 ms，用于验收「1 秒内结束」） | Log |
 | `[LLMClient] 第 n/3 次流式请求失败（Kind）：原因，x 秒后重试。` | 流式自动重试前（仅尚未输出内容时） | Warning |
 | `[LLMClient] 流式请求超时（超过 30 秒没有收到新内容）：...` | 流式空闲超时 | Warning |
 | `[LLMClient] 流式响应提前结束（未收到 [DONE] 或 finish_reason）：...` / `流式响应返回错误：...` | 流被截断 / 接口 error 块 / 非法 JSON | Warning |
