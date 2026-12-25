@@ -1,4 +1,5 @@
 using NUnit.Framework;
+using UnityAiAssistant.Editor.Core;
 using UnityAiAssistant.Editor.UI;
 
 namespace UnityAiAssistant.Editor.Tests
@@ -75,6 +76,42 @@ namespace UnityAiAssistant.Editor.Tests
             string message = AIAssistantWindow.FormatStoppedMessage(0);
 
             StringAssert.Contains("尚未收到回复内容", message);
+        }
+
+        [Test]
+        public void FormatContextLog_UntruncatedScript_ReportsFullSendAndPromptTokens()
+        {
+            ContextPacker.PackedScript script = ContextPacker.Pack("Assets/Editor/Demo.cs", new string('a', 100));
+
+            string log = AIAssistantWindow.FormatContextLog("你是助手", script, "问题", null, 321);
+
+            StringAssert.Contains("Assets/Editor/Demo.cs", log);
+            StringAssert.Contains("未截断（原文 100 字符全部发送）", log);
+            StringAssert.Contains("System Prompt 4 字符", log);
+            StringAssert.Contains("服务端 usage.prompt_tokens=321", log);
+        }
+
+        [Test]
+        public void FormatContextLog_TruncatedScript_ReportsOmittedChars()
+        {
+            ContextPacker.PackedScript script = ContextPacker.Pack("Assets/Editor/Big.cs", new string('a', 9000));
+
+            string log = AIAssistantWindow.FormatContextLog(null, script, "问题", null, 4000);
+
+            StringAssert.Contains("已截断", log);
+            StringAssert.Contains("9,000 字符", log);
+            StringAssert.Contains("8,000 字符", log);
+            StringAssert.Contains("1,000 字符未发送", log);
+            StringAssert.Contains("System Prompt 未启用", log);
+        }
+
+        [Test]
+        public void FormatContextLog_WithoutScript_ReportsReasonAndPromptTokens()
+        {
+            string log = AIAssistantWindow.FormatContextLog("你是助手", null, "问题", "当前没有选中任何资源", 12);
+
+            StringAssert.Contains("未附带脚本（当前没有选中任何资源）", log);
+            StringAssert.Contains("服务端 usage.prompt_tokens=12", log);
         }
     }
 }
