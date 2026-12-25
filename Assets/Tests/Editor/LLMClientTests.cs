@@ -17,6 +17,16 @@ namespace UnityAiAssistant.Editor.Tests
         }
 
         [Test]
+        public void BuildRequestBody_StreamTrue_ProducesStreamFlag()
+        {
+            string json = LLMClient.BuildRequestBody("deepseek-chat", "hello", LLMClient.DefaultMaxTokens, stream: true);
+
+            Assert.AreEqual(
+                "{\"model\":\"deepseek-chat\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}],\"stream\":true,\"max_tokens\":1024}",
+                json);
+        }
+
+        [Test]
         public void ParseResponse_ExtractsContentAndUsage()
         {
             const string json = "{\"id\":\"chatcmpl-test\",\"object\":\"chat.completion\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"你好，我是 AI 助手。\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":18,\"total_tokens\":22}}";

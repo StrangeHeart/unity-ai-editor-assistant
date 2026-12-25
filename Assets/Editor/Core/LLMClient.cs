@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -21,6 +22,11 @@ namespace UnityAiAssistant.Editor.Core
     /// - W2-05 Code Review 后：取消改为逐帧在主线程检查并 Abort（不再从取消回调线程调用 Abort）；
     ///   发送阶段的未预期异常统一转成 LLMResult；禁止自动跟随重定向（避免 Bearer 头被带到其他主机）；
     ///   超时关键字判断收敛到一处。
+    /// - W3-01：新增流式请求 <see cref="SendChatStreamAsync"/>：请求体 stream=true，用 SseDownloadHandler 逐块接收，
+    ///   每帧把新增的 delta.content 合并后回调给界面（逐字出现）。
+    ///   流式的超时口径是「空闲超时」（多久没收到新字节），不是总时长超时，避免长回答被硬切；
+    ///   重试只在还没向界面输出任何内容之前生效，避免重试导致半截回答重复。
+    ///   非流式的 <see cref="SendChatAsync"/> 保留（接口兼容 + 单测使用）。
     /// </summary>
     public sealed class LLMClient
     {
@@ -150,6 +156,264 @@ namespace UnityAiAssistant.Editor.Core
             }
 
             return lastResult ?? LLMResult.Failure(LLMResult.ErrorKind.NetworkError, "请求未执行。");
+        }
+
+        /// <summary>
+        /// W3-01：流式发送（SSE，请求体 stream=true）。服务端每推来一块，就通过 <paramref name="onDelta"/> 回调增量文本
+        /// （在主线程调用，每帧至多合并一次），全部内容同时累加到返回结果的 Content 中。
+        ///
+        /// 与 <see cref="SendChatAsync"/> 的差异：
+        /// - 超时：这里是「空闲超时」——超过 <see cref="TimeoutSeconds"/> 秒没有收到任何新字节才算超时，
+        ///   长回答不会因为总时长超过 30 秒被切断；普通请求仍是总时长超时。
+        /// - 重试：只有在还没有向界面输出任何内容之前失败才自动重试（已输出内容后再重试会导致半截回答重复）。
+        /// - 取消：中止请求并返回 Cancelled；已通过 onDelta 输出的文本由调用方自行保留。
+        /// </summary>
+        /// <param name="prompt">用户输入的问题（非空）。</param>
+        /// <param name="onDelta">增量文本回调（可为 null，仅收集最终文本）。</param>
+        /// <param name="cancellationToken">用于取消请求（含重试等待与空闲等待）。</param>
+        public async Task<LLMResult> SendChatStreamAsync(string prompt, Action<string> onDelta, CancellationToken cancellationToken = default)
+        {
+            if (string.IsNullOrWhiteSpace(prompt))
+            {
+                throw new ArgumentException("prompt 不能为空。", nameof(prompt));
+            }
+
+            if (!_config.IsValid)
+            {
+                return LLMResult.Failure(LLMResult.ErrorKind.ConfigError, _config.ValidationError);
+            }
+
+            if (cancellationToken.IsCancellationRequested)
+            {
+                return LLMResult.Failure(LLMResult.ErrorKind.Cancelled, "请求已取消。");
+            }
+
+            string requestJson = BuildRequestBody(_config.Model, prompt, DefaultMaxTokens, stream: true);
+            string url = _config.ChatCompletionsUrl;
+            Debug.Log($"{LogPrefix} POST {url}（流式）\n请求体: {requestJson}");
+
+            int totalAttempts = _maxRetries + 1;
+            LLMResult lastResult = null;
+
+            // 所有增量都经过这层包装：即使调用方不关心增量，也能知道「是否已经输出过内容」，据此决定失败后能不能重试。
+            bool anyDeltaDelivered = false;
+            Action<string> wrappedDelta = text =>
+            {
+                anyDeltaDelivered = true;
+                onDelta?.Invoke(text);
+            };
+
+            for (int attempt = 1; attempt <= totalAttempts; attempt++)
+            {
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    return LLMResult.Failure(LLMResult.ErrorKind.Cancelled, "请求已取消。", 0, null, attempt - 1);
+                }
+
+                try
+                {
+                    lastResult = await SendStreamOnceAsync(url, requestJson, wrappedDelta, cancellationToken);
+                }
+                catch (OperationCanceledException)
+                {
+                    return LLMResult.Failure(LLMResult.ErrorKind.Cancelled, "请求已取消。", 0, null, attempt);
+                }
+                catch (Exception ex)
+                {
+                    string unexpectedMessage = $"流式请求发送失败（未预期异常）：{ex.Message}";
+                    Debug.LogWarning($"{LogPrefix} {unexpectedMessage}（{ex.GetType().Name}）");
+                    lastResult = LLMResult.Failure(LLMResult.ErrorKind.NetworkError, unexpectedMessage);
+                }
+
+                if (lastResult.IsSuccess
+                    || !LLMResult.IsRetryable(lastResult.Kind)
+                    || attempt == totalAttempts
+                    || anyDeltaDelivered)
+                {
+                    return lastResult.WithAttempts(attempt);
+                }
+
+                int delayMilliseconds = _retryBaseDelayMilliseconds * (1 << (attempt - 1));
+                Debug.LogWarning(
+                    $"{LogPrefix} 第 {attempt}/{totalAttempts} 次流式请求失败（{lastResult.Kind}）：{lastResult.ErrorMessage}，" +
+                    $"{(delayMilliseconds / 1000.0):0.#} 秒后重试。");
+
+                if (delayMilliseconds > 0)
+                {
+                    try
+                    {
+                        await Task.Delay(delayMilliseconds, cancellationToken);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        return LLMResult.Failure(LLMResult.ErrorKind.Cancelled, "请求已取消。", 0, null, attempt);
+                    }
+                }
+            }
+
+            return lastResult ?? LLMResult.Failure(LLMResult.ErrorKind.NetworkError, "请求未执行。");
+        }
+
+        /// <summary>
+        /// 发送单次流式请求：逐帧从 SseDownloadHandler 取事件、在主线程回调增量文本；
+        /// 空闲超过超时时间或取消时在主线程 Abort；请求结束后统一把结果分类为 LLMResult。
+        /// </summary>
+        private async Task<LLMResult> SendStreamOnceAsync(string url, string requestJson, Action<string> onDelta, CancellationToken cancellationToken)
+        {
+            SseDownloadHandler handler = new SseDownloadHandler();
+            using (UnityWebRequest request = BuildRequest(url, _config.ApiKey, requestJson, handler))
+            {
+                // 流式请求关闭 UnityWebRequest 自带的整请求超时：一个 1000 token 的回答可能持续几十秒，
+                // 按总时长 30 秒切断会误杀正常回答。改由下面的逐帧循环做「空闲超时」判断。
+                request.timeout = 0;
+                UnityWebRequestAsyncOperation operation = request.SendWebRequest();
+
+                System.Diagnostics.Stopwatch stopwatch = System.Diagnostics.Stopwatch.StartNew();
+                long lastReceivedBytes = 0;
+                double lastActivitySeconds = 0;
+                bool timedOut = false;
+
+                StringBuilder content = new StringBuilder();
+                int deltaCount = 0;
+
+                while (!operation.isDone)
+                {
+                    // 先分发已到达的增量，再检查取消 / 空闲超时。
+                    DispatchStreamEvents(handler, onDelta, content, ref deltaCount);
+
+                    long receivedBytes = handler.ReceivedBytes;
+                    if (receivedBytes != lastReceivedBytes)
+                    {
+                        lastReceivedBytes = receivedBytes;
+                        lastActivitySeconds = stopwatch.Elapsed.TotalSeconds;
+                    }
+
+                    if (cancellationToken.IsCancellationRequested)
+                    {
+                        Debug.Log($"{LogPrefix} 流式请求已取消（已收到 {deltaCount} 个增量块，{content.Length} 字符）。");
+                        request.Abort();
+                        return LLMResult.Failure(LLMResult.ErrorKind.Cancelled, "请求已取消。");
+                    }
+
+                    if (stopwatch.Elapsed.TotalSeconds - lastActivitySeconds >= _timeoutSeconds)
+                    {
+                        timedOut = true;
+                        request.Abort();
+                        break;
+                    }
+
+                    await Task.Yield();
+                }
+
+                // 请求结束的那一帧可能刚好到达 [DONE] 与 usage，补分发一次。
+                DispatchStreamEvents(handler, onDelta, content, ref deltaCount);
+
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    Debug.Log($"{LogPrefix} 流式请求已取消（已收到 {deltaCount} 个增量块，{content.Length} 字符）。");
+                    return LLMResult.Failure(LLMResult.ErrorKind.Cancelled, "请求已取消。");
+                }
+
+                if (timedOut)
+                {
+                    string timeoutMessage = $"流式请求超时（超过 {_timeoutSeconds} 秒没有收到新内容）：请检查网络连接，或稍后重试。";
+                    Debug.LogWarning($"{LogPrefix} {timeoutMessage}");
+                    return LLMResult.Failure(LLMResult.ErrorKind.Timeout, timeoutMessage);
+                }
+
+                return HandleStreamResponse(request, handler, content.ToString(), deltaCount);
+            }
+        }
+
+        /// <summary>把队列里的 SSE 事件取出来：Delta 追加到 content，并每帧合并成一次 onDelta 回调（减少 UI 刷新次数）。</summary>
+        private static void DispatchStreamEvents(SseDownloadHandler handler, Action<string> onDelta, StringBuilder content, ref int deltaCount)
+        {
+            List<SseEvent> events = handler.DrainEvents();
+            if (events.Count == 0)
+            {
+                return;
+            }
+
+            StringBuilder frameDelta = null;
+            for (int i = 0; i < events.Count; i++)
+            {
+                SseEvent sseEvent = events[i];
+                if (sseEvent.Kind != SseEventKind.Delta || string.IsNullOrEmpty(sseEvent.Text))
+                {
+                    continue;
+                }
+
+                content.Append(sseEvent.Text);
+                deltaCount++;
+                if (frameDelta == null)
+                {
+                    frameDelta = new StringBuilder();
+                }
+
+                frameDelta.Append(sseEvent.Text);
+            }
+
+            if (frameDelta != null && onDelta != null)
+            {
+                onDelta(frameDelta.ToString());
+            }
+        }
+
+        /// <summary>按流式请求的最终状态分类：成功（完成标记/usage）→ 成功结果；解析或接口错误 → 对应失败；HTTP/网络错误 → 复用已有中文分类。</summary>
+        private LLMResult HandleStreamResponse(UnityWebRequest request, SseDownloadHandler handler, string content, int deltaCount)
+        {
+            if (request.result == UnityWebRequest.Result.Success)
+            {
+                if (handler.HasError)
+                {
+                    LLMResult.ErrorKind errorKind = handler.IsApiError
+                        ? LLMResult.ErrorKind.ServerError
+                        : LLMResult.ErrorKind.ParseError;
+                    string errorMessage = handler.IsApiError
+                        ? $"流式响应返回错误：{handler.ErrorMessage}"
+                        : handler.ErrorMessage;
+                    Debug.LogWarning($"{LogPrefix} {errorMessage}");
+                    return LLMResult.Failure(errorKind, errorMessage, 0, handler.RawText);
+                }
+
+                bool completed = handler.IsDone || !string.IsNullOrEmpty(handler.FinishReason);
+                if (!completed)
+                {
+                    // 连接正常关闭，但既没有 [DONE] 也没有 finish_reason：说明流被中途截断。
+                    if (content.Length > 0)
+                    {
+                        string truncatedMessage = "流式响应提前结束（未收到 [DONE] 或 finish_reason）：已保留已收到的内容，请重试。";
+                        Debug.LogWarning($"{LogPrefix} {truncatedMessage}（已收到 {deltaCount} 个增量块，{content.Length} 字符）");
+                        return LLMResult.Failure(LLMResult.ErrorKind.ParseError, truncatedMessage, 0, handler.RawText);
+                    }
+
+                    const string interruptedMessage = "流式响应还没输出内容就结束了：连接可能被中断，请稍后重试。";
+                    Debug.LogWarning($"{LogPrefix} {interruptedMessage}");
+                    return LLMResult.Failure(LLMResult.ErrorKind.NetworkError, interruptedMessage);
+                }
+
+                Debug.Log(
+                    $"{LogPrefix} 流式请求成功：prompt_tokens={handler.PromptTokens}，completion_tokens={handler.CompletionTokens}，" +
+                    $"total_tokens={handler.TotalTokens}，增量块={deltaCount}，共 {content.Length} 字符");
+                return LLMResult.Success(content, handler.PromptTokens, handler.CompletionTokens, handler.TotalTokens, handler.RawText);
+            }
+
+            if (request.result == UnityWebRequest.Result.ProtocolError)
+            {
+                long statusCode = request.responseCode;
+                string rawBody = handler.RawText;
+                string apiMessage = TryExtractErrorMessage(rawBody);
+                string message = BuildHttpErrorMessage(statusCode, apiMessage);
+                LLMResult.ErrorKind kind = ClassifyHttpStatus(statusCode);
+                Debug.LogWarning($"{LogPrefix} {message}");
+                return LLMResult.Failure(kind, message, statusCode, rawBody);
+            }
+
+            string rawError = request.error ?? string.Empty;
+            LLMResult.ErrorKind networkKind = ClassifyNetworkError(rawError);
+            string networkMessage = BuildNetworkErrorMessage(rawError, _timeoutSeconds);
+            Debug.LogWarning($"{LogPrefix} {networkMessage}");
+            return LLMResult.Failure(networkKind, networkMessage, request.responseCode, handler.RawText);
         }
 
         /// <summary>
@@ -364,25 +628,32 @@ namespace UnityAiAssistant.Editor.Core
             return $"{hint}（原始错误：{raw}）";
         }
 
-        /// <summary>拼装请求体 JSON：model / messages / stream / max_tokens（与 W1-05 验证过的接口格式一致）。</summary>
+        /// <summary>拼装非流式请求体 JSON（model / messages / stream:false / max_tokens），供 SendChatAsync 与测试使用。</summary>
         internal static string BuildRequestBody(string model, string prompt, int maxTokens)
+        {
+            return BuildRequestBody(model, prompt, maxTokens, stream: false);
+        }
+
+        /// <summary>拼装请求体 JSON：stream=true 时服务端会以 SSE 分块推送（每块为 `data: {json}`，最后 `data: [DONE]`）。</summary>
+        internal static string BuildRequestBody(string model, string prompt, int maxTokens, bool stream)
         {
             ChatRequestBody body = new ChatRequestBody
             {
                 model = model,
                 messages = new[] { new ChatMessage { role = "user", content = prompt } },
-                stream = false,
+                stream = stream,
                 max_tokens = maxTokens
             };
             return JsonUtility.ToJson(body);
         }
 
         /// <summary>构造 UnityWebRequest：UTF-8 JSON 请求体 + Bearer 鉴权头（Key 只在请求头里，不写日志）。</summary>
-        private static UnityWebRequest BuildRequest(string url, string apiKey, string requestJson)
+        /// <param name="downloadHandler">下载处理器：默认用 DownloadHandlerBuffer（整包缓冲）；流式请求传入 SseDownloadHandler。</param>
+        private static UnityWebRequest BuildRequest(string url, string apiKey, string requestJson, DownloadHandler downloadHandler = null)
         {
             UnityWebRequest request = new UnityWebRequest(url, UnityWebRequest.kHttpVerbPOST);
             request.uploadHandler = new UploadHandlerRaw(Encoding.UTF8.GetBytes(requestJson));
-            request.downloadHandler = new DownloadHandlerBuffer();
+            request.downloadHandler = downloadHandler ?? new DownloadHandlerBuffer();
             request.SetRequestHeader("Content-Type", "application/json; charset=utf-8");
             request.SetRequestHeader("Authorization", $"Bearer {apiKey}");
             // W2-05 审查采纳（安全）：默认会自动跟随最多 32 次重定向，且自定义请求头（含 Bearer Key）

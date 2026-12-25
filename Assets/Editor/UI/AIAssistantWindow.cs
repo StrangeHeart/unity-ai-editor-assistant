@@ -12,6 +12,7 @@ namespace UnityAiAssistant.Editor.UI
     /// 通过菜单 Window/AI 助手 打开，包含输入框、发送/取消/清空按钮与输出区域。
     /// W2-02 起「发送」会调用 <see cref="LLMClient"/> 向 DeepSeek（OpenAI 兼容接口）发起真实请求并显示回复；
     /// W2-03 起失败时显示可读中文原因（超时 / 鉴权 / 余额 / 限流 / 5xx / 网络），输入保留可再次发送。
+    /// W3-01 起改为流式输出：回复逐块追加显示（逐字出现），30 秒没有新内容才算超时，收到内容后失败不再重试。
     /// </summary>
     public class AIAssistantWindow : EditorWindow
     {
@@ -51,7 +52,8 @@ namespace UnityAiAssistant.Editor.UI
         {
             EditorGUILayout.LabelField("向大模型提问", EditorStyles.boldLabel);
             EditorGUILayout.HelpBox(
-                $"请求超时 {LLMClient.DefaultTimeoutSeconds} 秒；网络失败 / 限流 / 服务端错误自动重试最多 {LLMClient.DefaultMaxRetries} 次；失败保留输入可直接重发。\n" +
+                $"流式输出：回复逐块显示（逐字出现）。超过 {LLMClient.DefaultTimeoutSeconds} 秒没有收到新内容视为超时；" +
+                $"在输出任何内容前失败会自动重试最多 {LLMClient.DefaultMaxRetries} 次（已输出后不重试，避免重复）。\n" +
                 "Key 来源（环境变量 / 临时输入 / 仓库外本地配置）见左侧「设置…」；请求体与结果打印到 Console。",
                 MessageType.Info);
             EditorGUILayout.Space(4f);
@@ -137,7 +139,10 @@ namespace UnityAiAssistant.Editor.UI
             _ = SendAsync(question);
         }
 
-        /// <summary>读取本地配置 → 异步请求 LLMClient → 把回复或错误追加到输出区。</summary>
+        /// <summary>
+        /// 读取本地配置 → 异步流式请求 LLMClient → 增量内容直接追加到输出区，结束后补 tokens 或错误提示。
+        /// 流式下「> 问题」标题先写入，随后每个增量块紧跟其后；取消或失败时已输出的内容保留在界面上。
+        /// </summary>
         private async Task SendAsync(string question)
         {
             LLMConfig config = LLMConfig.Load();
@@ -149,33 +154,50 @@ namespace UnityAiAssistant.Editor.UI
 
             _isSending = true;
             _requestCts = new CancellationTokenSource();
+            AppendOutput($"> {question}\n");
             Repaint();
+
+            bool receivedAnyDelta = false;
 
             try
             {
                 LLMClient client = new LLMClient(config);
-                LLMResult result = await client.SendChatAsync(question, _requestCts.Token);
+                LLMResult result = await client.SendChatStreamAsync(
+                    question,
+                    delta =>
+                    {
+                        if (this == null)
+                        {
+                            return; // 窗口在等待期间被关闭
+                        }
+
+                        receivedAnyDelta = true;
+                        AppendOutput(delta);
+                    },
+                    _requestCts.Token);
 
                 if (this == null)
                 {
                     return; // 窗口在等待期间被关闭
                 }
 
+                // 已输出过内容时先换行再写状态，否则紧随问题下一行写，避免多出空行。
+                string separator = receivedAnyDelta ? "\n" : string.Empty;
+
                 if (result.IsSuccess)
                 {
                     AppendOutput(
-                        $"> {question}\n{result.Content}\n" +
-                        $"（tokens: prompt={result.PromptTokens}, completion={result.CompletionTokens}, total={result.TotalTokens}）\n\n");
+                        $"{separator}（tokens: prompt={result.PromptTokens}, completion={result.CompletionTokens}, total={result.TotalTokens}）\n\n");
                 }
                 else if (result.Kind == LLMResult.ErrorKind.Cancelled)
                 {
-                    AppendOutput($"> {question}\n[已取消] {result.ErrorMessage}\n\n");
+                    AppendOutput($"{separator}[已取消] {result.ErrorMessage}\n\n");
                 }
                 else
                 {
                     // 重试过才标注尝试次数，避免首次失败时输出显得啰嗦。
                     string attemptsText = result.Attempts > 1 ? $"（共尝试 {result.Attempts} 次）" : string.Empty;
-                    AppendOutput($"> {question}\n[请求失败] {result.ErrorMessage}{attemptsText}\n\n");
+                    AppendOutput($"{separator}[请求失败] {result.ErrorMessage}{attemptsText}\n\n");
                 }
             }
             catch (Exception ex)
@@ -184,7 +206,8 @@ namespace UnityAiAssistant.Editor.UI
                 Debug.LogError($"[AI 助手] 发送时发生未预期异常：{ex}");
                 if (this != null)
                 {
-                    AppendOutput($"> {question}\n[请求失败] 未预期异常：{ex.Message}\n\n");
+                    string separator = receivedAnyDelta ? "\n" : string.Empty;
+                    AppendOutput($"{separator}[请求失败] 未预期异常：{ex.Message}\n\n");
                 }
             }
             finally
