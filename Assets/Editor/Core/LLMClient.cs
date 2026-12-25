@@ -290,8 +290,9 @@ namespace UnityAiAssistant.Editor.Core
 
                     if (cancellationToken.IsCancellationRequested)
                     {
-                        Debug.Log($"{LogPrefix} 流式请求已取消（已收到 {deltaCount} 个增量块，{content.Length} 字符）。");
+                        // W3-02：先在主线程 Abort 真正断开请求（服务端随之停止生成，不再消耗 token），再记录日志。
                         request.Abort();
+                        Debug.Log(FormatStreamCancelLog(deltaCount, content.Length, stopwatch.Elapsed.TotalSeconds));
                         return LLMResult.Failure(LLMResult.ErrorKind.Cancelled, "请求已取消。");
                     }
 
@@ -310,7 +311,8 @@ namespace UnityAiAssistant.Editor.Core
 
                 if (cancellationToken.IsCancellationRequested)
                 {
-                    Debug.Log($"{LogPrefix} 流式请求已取消（已收到 {deltaCount} 个增量块，{content.Length} 字符）。");
+                    // 请求刚好在点击停止的同一帧结束：仍按取消返回（已收到的内容已通过 onDelta 输出并保留）。
+                    Debug.Log(FormatStreamCancelLog(deltaCount, content.Length, stopwatch.Elapsed.TotalSeconds));
                     return LLMResult.Failure(LLMResult.ErrorKind.Cancelled, "请求已取消。");
                 }
 
@@ -323,6 +325,12 @@ namespace UnityAiAssistant.Editor.Core
 
                 return HandleStreamResponse(request, handler, content.ToString(), deltaCount);
             }
+        }
+
+        /// <summary>W3-02：流式请求被取消时的日志（含已收增量块/字符数与耗时，用于在 Console 确认请求确实已中止）。</summary>
+        private static string FormatStreamCancelLog(int deltaCount, int contentLength, double elapsedSeconds)
+        {
+            return $"{LogPrefix} 流式请求已取消：已收到 {deltaCount} 个增量块、{contentLength} 字符，已中止 UnityWebRequest（发起后 {elapsedSeconds:0.00} 秒）。";
         }
 
         /// <summary>把队列里的 SSE 事件取出来：Delta 追加到 content，并每帧合并成一次 onDelta 回调（减少 UI 刷新次数）。</summary>
