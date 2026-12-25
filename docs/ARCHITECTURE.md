@@ -1,7 +1,7 @@
 # 项目说明与架构（从建项到当前）
 
 > 仓库：`unity-ai-editor-assistant`  
-> 最后更新：2026-12-25 ｜ 对应代码状态：`f20b3b7` ｜ 阶段：第 3 周进行中（W3-01、W3-02 完成，共 60 个测试）  
+> 最后更新：2026-12-25 ｜ 对应代码状态：`62fc334` ｜ 阶段：第 3 周进行中（W3-01、W3-02、W3-03 完成，共 69 个测试）  
 > 维护约定：本文档只写**已经发生的事实**；每次任务收尾按 [§9 维护清单](#9-如何扩展本文档维护约定) 补充。新增/修改脚本、调用链、配置项、错误类型后必须同步本文件。
 
 ## 目录
@@ -13,7 +13,7 @@
 | [3. 目录结构](#3-目录结构) | 每个目录 / 文件的用途 | 找文件 |
 | [4. 改动时间线](#4-改动时间线从建项开始) | 建项至今每次提交改了什么 | 回顾 / 交接 |
 | [5. 架构与模块职责](#5-架构与模块职责) | 分层、依赖、模块关系 | 改代码前 |
-| [6. 代码调用流程](#6-代码调用流程) | 发送、配置、重试、取消、停止按钮、设置页 | 调试 / 面试讲流程 |
+| [6. 代码调用流程](#6-代码调用流程) | 发送、配置、重试、取消、停止按钮、System Prompt、设置页 | 调试 / 面试讲流程 |
 | [7. 脚本说明](#7-脚本说明) | 每个脚本的职责、成员、调用关系 | 改某个脚本前 |
 | [8. 配置、外部接口与日志](#8-配置外部接口与日志) | 配置文件、请求体、Console 日志 | 排查请求问题 |
 | [9. 如何扩展本文档](#9-如何扩展本文档维护约定) | 补充模板与检查清单 | 每次任务收尾 |
@@ -40,14 +40,15 @@
 
 **是什么**：在 Unity Editor 中接入大模型（LLM）的编辑器工具。当前已实现「在编辑器窗口里向 DeepSeek（OpenAI 兼容接口）提问并显示回复」的最小闭环；后续向代码审查、生成 Editor 脚本、Tool Calling 驱动编辑器操作扩展。
 
-**当前能力（截至 2026-12-25，W3-02）**：
+**当前能力（截至 2026-12-25，W3-03）**：
 
 - 菜单 `Window/AI 助手` 打开聊天窗口：输入问题 → **流式**请求（SSE，`stream:true`）→ 回复逐块追加显示 → 结束显示 token 用量；非流式 `SendChatAsync` 仍保留可用。
+- **System Prompt 与固定输出结构**（W3-03）：请求默认带 `SystemPrompt.Default`（角色「Unity 资深工具工程师」+ 回答范围 + 硬约束 + 固定三节「`## 结论` → `## 代码`（` ```csharp ` 代码块）→ `## 注意事项`」）；窗口开关可关闭做对比（默认开启并持久化）；成功后 Console 打印结构检查结果。
 - 失败可读：超时 / 网络 / 401 / 402 / 429 / 5xx / 解析失败 / 未配置 / 取消，分类给出中文提示。
 - 自动重试：对临时性错误按 1s、2s 退避重试，最多重试 2 次（共 3 次尝试）；流式下只在**尚未输出任何内容前**失败才重试。
 - 请求可停止：请求中主按钮变为「停止」，点击后下一帧中止 UnityWebRequest 并保留已输出内容，按钮恢复后可立即再次发送；关闭窗口自动取消。
 - API Key 安全存储：环境变量 / 设置页临时 Key（仅内存）/ 仓库外本地配置三级优先，另有旧位置回退；界面只显示掩码。
-- 60 个 EditMode 测试全绿；不进入 Player 构建（仅 Editor 程序集）。
+- 69 个 EditMode 测试全绿；不进入 Player 构建（仅 Editor 程序集）。
 
 **边界与技术栈**：
 
@@ -75,17 +76,19 @@ unity-ai-editor-assistant/
 │  │  │  ├─ LLMClient.cs            # 请求（普通 / 流式 SSE）、超时、重试、取消、响应解析
 │  │  │  ├─ LLMConfig.cs            # 配置读取/保存/校验/Key 安全/路径
 │  │  │  ├─ LLMResult.cs            # 请求结果与错误分类
+│  │  │  ├─ SystemPrompt.cs         # System Prompt 常量（角色/范围/约束/输出格式）与结构校验
 │  │  │  ├─ SseParser.cs            # SSE 增量解析（字节缓冲 → Delta / Done 事件，纯逻辑）
 │  │  │  └─ SseDownloadHandler.cs   # DownloadHandlerScript：收字节 → 喂解析器 → 事件入队
 │  │  └─ UI/                        # EditorWindow 面板
 │  │     ├─ AIAssistantWindow.cs           # 聊天窗口 Window/AI 助手
 │  │     └─ AIAssistantSettingsWindow.cs   # 设置窗口 Window/AI 助手设置
-│  ├─ Tests/Editor/                 # EditMode 测试（60 个）
-│  │  ├─ LLMClientTests.cs          # 8 个：请求体（含 stream:true）/ 响应解析 / 错误体提取
+│  ├─ Tests/Editor/                 # EditMode 测试（69 个）
+│  │  ├─ LLMClientTests.cs          # 11 个：请求体（含 stream:true / System Prompt）/ 响应解析 / 错误体提取
 │  │  ├─ LLMConfigTests.cs          # 3 个：配置文件读取与校验
 │  │  ├─ LLMErrorHandlingTests.cs   # 16 个：状态码 / 中文提示 / 网络错误 / 重试判定
 │  │  ├─ LLMConfigSecurityTests.cs  # 14 个：Key 优先级 / 保存删除 / 掩码 / 路径偏好
 │  │  ├─ SseParserTests.cs          # 12 个：分块/跨块行/UTF-8 汉字跨块/usage/[DONE]/错误块
+│  │  ├─ SystemPromptTests.cs       # 6 个：Prompt 要素 / 三节标题顺序 / 输出结构校验
 │  │  └─ AIAssistantWindowTests.cs  # 7 个：主按钮状态机（发送/停止/正在停止）与停止文案
 │  └─ Scenes/SampleScene.unity      # 默认场景（未使用）
 ├─ Packages/manifest.json           # 包依赖（含 cursor 集成、test-framework 1.1.33）
@@ -101,7 +104,8 @@ unity-ai-editor-assistant/
 │     ├─ w1-05-ask.ps1 / .sh        # W1-05 手动测试脚本（读旧版本地配置）
 │     ├─ W2-05-review.md            # W2-05 代码审查记录（13 条 → 采纳 5 / 不采纳 8）
 │     ├─ W3-01-sse-sample.txt       # W3-01 真实 SSE 原始抓包（curl -N，100 条 data:）
-│     └─ W3-01-sse-notes.md         # W3-01 SSE 结构分析与实现要点
+│     ├─ W3-01-sse-notes.md         # W3-01 SSE 结构分析与实现要点
+│     └─ W3-03-system-prompt-compare.md  # W3-03 有/无 System Prompt 对比记录
 ├─ AGENTS.md                        # 项目约定 v0.2（AI 协作前必读）
 ├─ README.md                        # 仓库说明与入口
 ├─ .gitignore                       # 忽略 Library/Temp/Logs/UserSettings 等
@@ -115,7 +119,7 @@ unity-ai-editor-assistant/
 ## 4. 改动时间线（从建项开始）
 
 > 日期均为**实际提交日期**（与八周计划表里的「计划周日期」不同：第 2 周提前在 12-21 ~ 12-22 完成）。  
-> 统计：建项至今共 27 次提交（第 1 周 8 次 + 第 2 周前环境准备 3 次 + 第 2 周 10 次 + 文档与口径 2 次 + W3-01 2 次 + W3-02 2 次）。
+> 统计：建项至今共 29 次提交（第 1 周 8 次 + 第 2 周前环境准备 3 次 + 第 2 周 10 次 + 文档与口径 2 次 + W3-01 2 次 + W3-02 2 次 + W3-03 2 次）。
 
 ### 4.1 总览
 
@@ -125,7 +129,7 @@ unity-ai-editor-assistant/
 | 第 2 周前环境准备 | 2026-12-19 | 3 | `com.boxqkrtm.ide.cursor`、场景同步、`.cursorignore` |
 | 第 2 周（最小闭环） | 2026-12-21 ~ 12-22 | 10 | EditorWindow、LLMClient、超时/重试、Key 安全存储与设置页、Code Review 修复、周复盘（8 次任务提交 + 2 次口径修正提交） |
 | 本文档与口径 | 2026-12-22 | 2 | 新增 `docs/ARCHITECTURE.md` 并同步入口；周复盘模板不再统计工时 |
-| 第 3 周（交互升级，进行中） | 2026-12-25 | 4 | W3-01 SSE 流式输出（`SseParser`、`SseDownloadHandler`、`SendChatStreamAsync`、逐字显示，测试 40 → 53）；W3-02 停止按钮与请求取消（主按钮「发送 / 停止 / 正在停止…」切换、停止耗时日志、测试 53 → 60） |
+| 第 3 周（交互升级，进行中） | 2026-12-25 | 6 | W3-01 SSE 流式输出（`SseParser`、`SseDownloadHandler`、`SendChatStreamAsync`、逐字显示，测试 40 → 53）；W3-02 停止按钮与请求取消（主按钮「发送 / 停止 / 正在停止…」切换、停止耗时日志，测试 53 → 60）；W3-03 System Prompt 与固定输出结构（`SystemPrompt` 常量 + 请求体 system 消息 + 窗口开关与结构检查，测试 60 → 69） |
 
 ### 4.2 建项与第 1 周（2026-12-17 ~ 12-19）
 
@@ -184,7 +188,9 @@ unity-ai-editor-assistant/
 | `36a5f20` | 12-25 15:46 | W3-01 | 接入 SSE 流式输出：新增 `SseParser`（字节缓冲按行解码，处理 `delta.content` / `finish_reason` / `usage` / `[DONE]` / error 块 / 非法 JSON）与 `SseDownloadHandler`（`DownloadHandlerScript` 收字节 → 喂解析器 → 事件入队）；`LLMClient` 新增 `SendChatStreamAsync`（`stream:true`、空闲超时、输出前才重试、每帧合并增量）；窗口改为流式追加显示；新增 `SseParserTests` 12 个 + 请求体 `stream:true` 1 个（累计 53）；抓包与分析见 `docs/practice/W3-01-sse-sample.txt`、`W3-01-sse-notes.md` | `SseParser.cs`、`SseDownloadHandler.cs`、`LLMClient.cs`、`AIAssistantWindow.cs`、`SseParserTests.cs`、`LLMClientTests.cs`、`docs/practice/W3-01-*` |
 | `f20b3b7` | 12-25 16:02 | W3-02 | 停止按钮与请求取消：窗口「发送 / 停止 / 正在停止…」合并为同一主按钮（`GetPrimaryButtonState` 状态机）；点击停止 → `RequestStop()` 置位取消令牌并开始计时 → 下一帧 `LLMClient` 主线程 `Abort()` 并打印含块数/字符数/耗时的取消日志；取消后输出 `[已停止] 请求已中止，已保留已输出内容（N 字符）。`；`finally` 恢复「发送」并打印「点击停止到结束耗时 X ms」；新增 `AIAssistantWindowTests` 7 个（累计 60） | `AIAssistantWindow.cs`、`LLMClient.cs`、`AIAssistantWindowTests.cs` |
 
-**这一阶段解决了什么**：把「整段回复等完才显示」改成「逐字出现」，首字延迟从数秒降到网络首包到达即可显示；同时验证了流式特有的三个边界——UTF-8 汉字跨块不乱码、长回答按「空闲超时」而不是总时长切断、已输出内容后失败不重试。W3-02 把「取消」从附属小按钮升级为正式的主按钮切换：点击后真正 `Abort` 断开连接（服务端随之停止生成，不再消耗 token），已输出内容不回滚，Console 用「点击停止到结束耗时 X ms」给出可验收的 1 秒内结束依据，按钮随即恢复为「发送」可再次发送。
+| `62fc334` | 12-25 16:31 | W3-03 | System Prompt 与输出格式约定：新增 `SystemPrompt.cs`（`Default` 643 字符：角色 / 回答范围 / 硬约束 / 固定三节 `## 结论` → `## 代码`（` ```csharp `）→ `## 注意事项`；标题常量 + `FindMissingSections` 结构校验）；`LLMClient.BuildRequestBody` 支持可选 `systemPrompt`（system 在 user 前，空白则与旧请求体一致），请求日志标注是否启用；窗口新增「使用 System Prompt」开关（默认开、`EditorPrefs` 持久化），成功后打印结构检查日志；新增 `SystemPromptTests` 6 个 + `LLMClientTests` 3 个（累计 69）；对比记录见 `docs/practice/W3-03-system-prompt-compare.md` | `SystemPrompt.cs`、`LLMClient.cs`、`AIAssistantWindow.cs`、`SystemPromptTests.cs`、`LLMClientTests.cs`、`docs/practice/W3-03-system-prompt-compare.md` |
+
+**这一阶段解决了什么**：把「整段回复等完才显示」改成「逐字出现」，首字延迟从数秒降到网络首包到达即可显示；同时验证了流式特有的三个边界——UTF-8 汉字跨块不乱码、长回答按「空闲超时」而不是总时长切断、已输出内容后失败不重试。W3-02 把「取消」从附属小按钮升级为正式的主按钮切换：点击后真正 `Abort` 断开连接（服务端随之停止生成，不再消耗 token），已输出内容不回滚，Console 用「点击停止到结束耗时 X ms」给出可验收的 1 秒内结束依据，按钮随即恢复为「发送」可再次发送。W3-03 把「模型自由发挥」变成「可约束、可检测」：System Prompt 以第 1 周四要素写成常量，固定三节输出与 ` ```csharp ` 代码块约定；同一问题实测显示无 System Prompt 时三节全缺/乱序、有 System Prompt 时三节齐全且顺序正确，为 W3-05 代码块识别与一键复制提供稳定的解析依据。
 
 ---
 
@@ -206,6 +212,8 @@ unity-ai-editor-assistant/
 │  保存 / 删除 / 掩码 / 路径偏好     取消 / 解析 / 中文提示                                            │
 │                                  SseParser.cs          SseDownloadHandler.cs                  │
 │                                  SSE 增量解析（纯逻辑）  DownloadHandlerScript 收字节并入队     │
+│                                  SystemPrompt.cs                                               │
+│                                  System Prompt 常量 + 输出结构校验（结论 / 代码 / 注意事项）    │
 └───────────────┬───────────────────────────────────────────────────────────────────────────────┘
                 │ HTTPS POST {baseUrl}/chat/completions（Bearer 放请求头，不写日志）
                 ▼
@@ -234,7 +242,8 @@ unity-ai-editor-assistant/
 | `LLMResult` | 承载一次调用的结果（成功内容 / token / 错误类别 / 尝试次数） | 不做 I/O、不管状态机 |
 | `SseParser` | 把任意切分的 SSE 字节流解析成 `Delta` / `Done` 事件，并收集 `usage` / `finish_reason` / 错误 | 不碰网络、不碰 UnityAPI 之外的线程或界面，不发回调 |
 | `SseDownloadHandler` | `DownloadHandlerScript` 子类：`ReceiveData` 收字节 → 喂 `SseParser` → 事件入队（加锁）；保留前 4KB 原始文本供错误提取 | 不解析业务语义、不调用 UI |
-| `AIAssistantWindow` | 交互：输入、主按钮状态机（发送 / 停止 / 正在停止…）、取消、输出区、生命周期（关窗取消） | 不解析 JSON、不拼请求体 |
+| `SystemPrompt` | 定义 `Default`（角色 / 范围 / 硬约束 / 固定三节输出格式）、三节标题常量与 `FindMissingSections` 结构校验 | 不拼请求体、不调用 UI、不做网络请求 |
+| `AIAssistantWindow` | 交互：输入、System Prompt 开关、主按钮状态机（发送 / 停止 / 正在停止…）、取消、输出区、生命周期（关窗取消） | 不解析 JSON、不拼请求体 |
 | `AIAssistantSettingsWindow` | 交互：展示配置状态与来源、输入 Key、保存/删除/迁移/改路径 | 不直接读写文件（全部委托 `LLMConfig`） |
 | 测试 | 锁定请求体格式、解析、错误分类、提示文案、Key 优先级与磁盘行为 | 不发真实网络请求 |
 
@@ -244,7 +253,7 @@ unity-ai-editor-assistant/
 
 ### 6.1 发送一条消息：主链路
 
-> W3-01 起窗口默认走**流式**（`SendChatStreamAsync`），流程见 [§6.6](#66-流式发送w3-01-起的主链路)；本节描述的 `SendChatAsync`（非流式）仍保留可用、有测试覆盖。
+> W3-01 起窗口默认走**流式**（`SendChatStreamAsync`），流程见 [§6.6](#66-流式发送w3-01-起的主链路)；本节描述的 `SendChatAsync`（非流式）仍保留可用、有测试覆盖。W3-03 起两个入口都接受可选 `systemPrompt`（窗口流式传 `SystemPrompt.Default`；非流式入口留作兼容与测试）。
 
 ```
 [菜单 Window/AI 助手] → AIAssistantWindow.Open() → GetWindow<AIAssistantWindow>("AI 助手")
@@ -446,15 +455,18 @@ OnGUI() → DrawCurrentState → DrawEditorFields → DrawKeyActions → DrawPat
         ▼
 SendAsync(question)（AIAssistantWindow.cs）
   1. LLMConfig.Load() → 无效则输出 [配置错误] 并 return
-  2. _isSending = true；_stopRequested = false；_stopStopwatch = null
+  2. systemPrompt = _useSystemPrompt ? SystemPrompt.Default : null    // W3-03：请求前快照
+  3. _isSending = true；_stopRequested = false；_stopStopwatch = null
      _requestCts = new CancellationTokenSource()
      AppendOutput("> 问题\n")；Repaint()                  // 标题先落，增量紧跟其后
-  3. await client.SendChatStreamAsync(question, delta => AppendOutput(delta), token)
+  4. await client.SendChatStreamAsync(question, delta => AppendOutput(delta), token, systemPrompt)
         │
         ▼
-SendChatStreamAsync(prompt, onDelta, ct)（LLMClient.cs）
+SendChatStreamAsync(prompt, onDelta, ct, systemPrompt)（LLMClient.cs）
   1. prompt 空 → ArgumentException；配置无效 → ConfigError；已取消 → Cancelled
-  2. BuildRequestBody(model, prompt, 1024, stream: true) → JSON
+  2. BuildRequestBody(model, prompt, 1024, stream: true, systemPrompt) → JSON
+        ├─ systemPrompt 空白 → messages = [user]                     // 与 W3-03 前请求体逐字节一致
+        └─ 非空 → messages = [system, user]                          // system 排在最前
   3. 重试循环 attempt = 1..3（1s / 2s 退避）
         ├─ await SendStreamOnceAsync(url, json, wrappedDelta, token)
         │     ├─ handler = new SseDownloadHandler()；BuildRequest(..., handler)
@@ -481,12 +493,14 @@ SendChatStreamAsync(prompt, onDelta, ct)（LLMClient.cs）
               → return WithAttempts(attempt)；否则退避后重试
         │
         ▼
-  4. 回到 SendAsync（续体在主线程）
+  5. 回到 SendAsync（续体在主线程）
         ├─ this == null → 窗口已关闭，return
-        ├─ 成功 → 追加「（tokens: prompt=..., completion=..., total=...）」+ 空行
+        ├─ 成功 → SystemPrompt.FindMissingSections 校验三节 →
+        │          Debug.Log "[AI 助手] System Prompt：已启用/未启用；输出结构检查：完整 / 缺少或顺序不对：…"
+        │          → 追加「（tokens: prompt=..., completion=..., total=...）」+ 空行
         ├─ Cancelled → 追加「[已停止] 请求已中止，已保留已输出内容（N 字符）。」（已输出文本保留）
         └─ 其他失败 → 追加「[请求失败] 原因（共尝试 N 次）」
-  5. finally：记录停止耗时；_requestCts 置空并 Dispose；_isSending / _stopRequested 复位
+  6. finally：记录停止耗时；_requestCts 置空并 Dispose；_isSending / _stopRequested 复位
      用户点过停止则 Debug.Log "[AI 助手] 请求已停止：点击停止到结束耗时 X ms，已保留 N 字符，按钮已恢复为「发送」。"；Repaint()
 ```
 
@@ -540,6 +554,41 @@ SendChatStreamAsync(prompt, onDelta, ct)（LLMClient.cs）
 - 关闭窗口（`OnDisable`）仍会自动取消请求，但不打印「用户点击停止」相关日志。
 - 纯逻辑（按钮三态、停止文案）由 `AIAssistantWindowTests` 7 个测试覆盖；真实网络中断需在 Unity 窗口中手工验收。
 
+### 6.8 System Prompt 与输出结构约定（W3-03）
+
+```
+窗口开关 _useSystemPrompt（默认 true；EditorPrefs "UnityAiAssistant.UseSystemPrompt"；请求中禁用）
+        │
+        ▼
+SendAsync(question)
+  1. LLMConfig.Load() → 无效直接输出 [配置错误] 并 return
+  2. systemPrompt = _useSystemPrompt ? SystemPrompt.Default : null     // 请求前快照
+  3. LLMClient.SendChatStreamAsync(question, onDelta, token, systemPrompt)
+        └─ BuildRequestBody(model, prompt, 1024, stream: true, systemPrompt)
+              ├─ 空白 → messages = [user]
+              └─ 非空 → messages = [system(SystemPrompt.Default 643 字符), user]
+  4. 请求日志：[LLMClient] POST {url}（流式，已使用 System Prompt 643 字符 / 未使用 System Prompt）
+  5. 成功后：SystemPrompt.FindMissingSections(result.Content)
+        ├─ 空   → "[AI 助手] System Prompt：已启用；输出结构检查：完整（结论 → 代码 → 注意事项）。"
+        └─ 非空 → "[AI 助手] System Prompt：已启用；输出结构检查：缺少或顺序不对：代码、注意事项。"
+        → 输出区保持模型原文，不额外插入结构说明；随后追加 tokens 行
+```
+
+**固定输出结构（`SystemPrompt.Default` 约定）**：
+
+| 顺序 | 标题常量 | 要求 |
+|---|---|---|
+| 1 | `SystemPrompt.ConclusionHeading` = `## 结论` | 1-3 句话直接给出结论或方案 |
+| 2 | `SystemPrompt.CodeHeading` = `## 代码` | 完整代码放在一个 csharp 代码块（`SystemPrompt.CodeFence`）内；无代码写「无代码：<一句话原因>」 |
+| 3 | `SystemPrompt.NotesHeading` = `## 注意事项` | 2-4 条，每条一行：依赖 / 风险 / 版本差异 / 边界 |
+
+**设计要点**：
+
+- System Prompt 是长期人设与硬约束，user message 是本次任务；两者分开后，换问题不用改人设，改人设不用动问题（对应第 1 周四要素模板 T1）。
+- 不勾选开关时请求体与 W3-03 之前**逐字节一致**（只有 user 消息），对比实验没有隐藏变量；窗口最多只多发 1 条 system 消息。
+- 标题用常量集中定义，`FindMissingSections` 同时服务 Console 日志与测试；W3-05 做代码块高亮 / 一键复制时按同一组常量切分，不重复写字符串。
+- 实测对比见 `docs/practice/W3-03-system-prompt-compare.md`：未勾选 → `缺少或顺序不对：结论、代码、注意事项`；勾选 → `完整（结论 → 代码 → 注意事项）`。
+
 ---
 
 ## 7. 脚本说明
@@ -548,18 +597,20 @@ SendChatStreamAsync(prompt, onDelta, ct)（LLMClient.cs）
 
 | 脚本 | 层 | 命名空间 | 行数 | 职责 | 测试数 |
 |---|---|---|---|---|---|
-| `Assets/Editor/Core/LLMClient.cs` | Core | `UnityAiAssistant.Editor.Core` | 786 | LLM 请求（普通 / 流式 SSE）、超时、重试、取消、响应解析与错误文案 | 8 + 16（间接） |
+| `Assets/Editor/Core/LLMClient.cs` | Core | `UnityAiAssistant.Editor.Core` | 816 | LLM 请求（普通 / 流式 SSE）、超时、重试、取消、system 消息、响应解析与错误文案 | 11 + 16（间接） |
 | `Assets/Editor/Core/LLMConfig.cs` | Core | `UnityAiAssistant.Editor.Core` | 369 | 配置读取/保存/校验、Key 优先级、掩码、路径 | 3 + 14 |
 | `Assets/Editor/Core/LLMResult.cs` | Core | `UnityAiAssistant.Editor.Core` | 111 | 调用结果不可变对象、错误枚举、重试判定 | 覆盖于上述测试 |
 | `Assets/Editor/Core/SseParser.cs` | Core | `UnityAiAssistant.Editor.Core` | 323 | SSE 增量解析（字节缓冲、Delta/Done 事件、usage、错误块） | 12 |
 | `Assets/Editor/Core/SseDownloadHandler.cs` | Core | `UnityAiAssistant.Editor.Core` | 143 | `DownloadHandlerScript`：收字节 → 喂解析器 → 事件入队；保留前 4KB 原文 | 间接（经 `SseParserTests` / `LLMClient`） |
-| `Assets/Editor/UI/AIAssistantWindow.cs` | UI | `UnityAiAssistant.Editor.UI` | 344 | 聊天窗口：输入、发送/停止主按钮、流式输出区 | 7（纯逻辑） |
+| `Assets/Editor/Core/SystemPrompt.cs` | Core | `UnityAiAssistant.Editor.Core` | 95 | System Prompt 常量（角色 / 范围 / 约束 / 固定三节输出）、标题常量、结构校验 | 6 |
+| `Assets/Editor/UI/AIAssistantWindow.cs` | UI | `UnityAiAssistant.Editor.UI` | 383 | 聊天窗口：输入、System Prompt 开关、发送/停止主按钮、流式输出区 | 7（纯逻辑） |
 | `Assets/Editor/UI/AIAssistantSettingsWindow.cs` | UI | `UnityAiAssistant.Editor.UI` | 368 | 设置窗口：Key 状态与来源、临时 Key、保存/删除/迁移/路径 | — |
-| `Assets/Tests/Editor/LLMClientTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 86 | 请求体拼装（含 `stream:true`）、响应解析、错误体提取 | 8 |
+| `Assets/Tests/Editor/LLMClientTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 122 | 请求体拼装（含 `stream:true`、system 消息）、响应解析、错误体提取 | 11 |
 | `Assets/Tests/Editor/LLMConfigTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 73 | 本地配置文件读取与校验 | 3 |
 | `Assets/Tests/Editor/LLMErrorHandlingTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 181 | 状态码映射、中文提示、网络错误翻译、重试判定、构造参数 | 16 |
 | `Assets/Tests/Editor/LLMConfigSecurityTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 266 | Key 优先级、保存/删除、掩码、`baseUrl` 协议、路径偏好 | 14 |
 | `Assets/Tests/Editor/SseParserTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 226 | SSE 单块/跨块/跨行/汉字 UTF-8 跨块、`[DONE]`、usage、error 块、非法 JSON、CRLF | 12 |
+| `Assets/Tests/Editor/SystemPromptTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 79 | Prompt 要素、三节标题顺序、`FindMissingSections` 完整 / 缺节 / 乱序 / 空值 | 6 |
 | `Assets/Tests/Editor/AIAssistantWindowTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 80 | 主按钮状态机（发送 / 停止 / 正在停止…）、停止提示文案 | 7 |
 | `docs/practice/w1-05-ask.ps1` / `.sh` | 练习脚本 | — | — | W1-05 手动 curl 测试（不参与 Unity 编译） | — |
 | `docs/practice/W1-04-review-sample.cs` | 练习素材 | — | — | W1-04 审查练习用坏代码（不参与编译） | — |
@@ -588,8 +639,8 @@ SendChatStreamAsync(prompt, onDelta, ct)（LLMClient.cs）
 
 | 方法 | 可见性 | 说明 |
 |---|---|---|
-| `SendChatAsync(string prompt, CancellationToken)` | public async | 主入口（非流式）：参数/配置/预取消检查 → 拼请求体 → 打日志 → 重试循环 → 返回带 `Attempts` 的 `LLMResult` |
-| `SendChatStreamAsync(string prompt, Action<string> onDelta, CancellationToken)` | public async | W3-01 流式主入口：`stream:true` 请求体；包装 `onDelta` 记录 `anyDeltaDelivered`；重试循环（**已输出过内容后不再重试**）；返回最终 `LLMResult`（`Content` 为完整文本） |
+| `SendChatAsync(string prompt, CancellationToken, string systemPrompt = null)` | public async | 主入口（非流式）：参数/配置/预取消检查 → 拼请求体（可带 system）→ 打日志 → 重试循环 → 返回带 `Attempts` 的 `LLMResult` |
+| `SendChatStreamAsync(string prompt, Action<string> onDelta, CancellationToken, string systemPrompt = null)` | public async | W3-01 流式主入口：`stream:true` 请求体（W3-03 可带 system）；包装 `onDelta` 记录 `anyDeltaDelivered`；重试循环（**已输出过内容后不再重试**）；返回最终 `LLMResult`（`Content` 为完整文本） |
 | `SendStreamOnceAsync(url, json, onDelta, token)` | private async | 单次流式请求：`SseDownloadHandler` + `timeout = 0`；逐帧 `DispatchStreamEvents` → 检测新字节 → 取消 / 空闲超时 → `Abort()` / `await Task.Yield()`；取消时 `Abort()` 后打取消日志；最后 `HandleStreamResponse` |
 | `DispatchStreamEvents(handler, onDelta, content, ref deltaCount)` | private static | 取出队列事件；把同帧多个 `Delta` 合并成一次 `onDelta`，同时累加 `content` 与 `deltaCount` |
 | `FormatStreamCancelLog(deltaCount, contentLength, elapsedSeconds)` | private static | W3-02：流式取消日志（已收增量块 / 字符数 / 是否已中止 / 发起后耗时） |
@@ -601,7 +652,8 @@ SendChatStreamAsync(prompt, onDelta, ct)（LLMClient.cs）
 | `ContainsTimeoutKeyword(string)` | private static | 判断小写文本是否含 `timeout` / `timed out` / `time out`（分类与文案共用） |
 | `ClassifyNetworkError(string)` | internal static | 含超时关键字 → `Timeout`，否则 `NetworkError` |
 | `BuildNetworkErrorMessage(string, int)` | internal static | 按关键字翻译中文提示，末尾保留 `（原始错误：...）` |
-| `BuildRequestBody(model, prompt, maxTokens)` / `BuildRequestBody(model, prompt, maxTokens, stream)` | internal static | `JsonUtility.ToJson` 生成 `model` / `messages` / `stream`（默认 false）/ `max_tokens` |
+| `BuildRequestBody(model, prompt, maxTokens)` / `(model, prompt, maxTokens, stream)` / `(model, prompt, maxTokens, stream, systemPrompt)` | internal static | `JsonUtility.ToJson` 生成 `model` / `messages` / `stream`（默认 false）/ `max_tokens`；W3-03：`systemPrompt` 非空白时 `messages = [system, user]`，空白时只发 user（与旧请求体一致） |
+| `DescribeSystemPrompt(string)` | private static | 请求日志里标注「已使用 System Prompt N 字符 / 未使用 System Prompt」 |
 | `BuildRequest(url, apiKey, requestJson, downloadHandler = null)` | private static | POST + 原始字节上传 + 下载处理器（默认 `DownloadHandlerBuffer`，流式传 `SseDownloadHandler`）+ `Content-Type` + `Authorization: Bearer` + `redirectLimit = 0` |
 | `ParseResponse(string)` | internal static | 空体/非法 JSON/缺 `choices[0].message` → `ParseError`；否则取 content 与 usage |
 | `TryExtractErrorMessage(string)` | internal static | 解析 `{"error":{"message":"..."}}`；非 JSON 返回 null |
@@ -623,6 +675,7 @@ SendChatStreamAsync(prompt, onDelta, ct)（LLMClient.cs）
 - 流式下 `request.timeout = 0`，超时全靠逐帧循环的「空闲超时」；改超时逻辑时同时看 `SendStreamOnceAsync` 与 `SendOnceAsync`。
 - 流式失败重试只在 `anyDeltaDelivered == false` 时发生；新增状态时保持该条件，避免半截回答重复。
 - `SendWebRequest()` 后不要用阻塞式 `while (!isDone)`，必须 `await Task.Yield()` 让出主线程。
+- system 消息（W3-03）：只允许 0 或 1 条且必须在 user 之前；`systemPrompt` 为 null / 空白时必须与旧请求体完全一致（测试锁定），改 `BuildRequestBody` 字段顺序时同步 `LLMClientTests` 的精确 JSON 断言。
 
 ### 7.3 `LLMConfig.cs`（配置与 Key 安全）
 
@@ -721,6 +774,7 @@ SendChatStreamAsync(prompt, onDelta, ct)（LLMClient.cs）
 | `_stopRequested` | `bool` | W3-02：用户是否已点击「停止」、等待请求真正结束（驱动「正在停止…」禁用态） |
 | `_requestCts` | `CancellationTokenSource` | 当前请求的取消源 |
 | `_stopStopwatch` | `Stopwatch` | W3-02：「点击停止 → 请求结束」计时，仅用于 Console 验收日志 |
+| `_useSystemPrompt` | `bool` | W3-03：是否带 `SystemPrompt.Default` 发送（默认 true；`OnEnable` 从 `EditorPrefs` 读，切换时写回，请求中禁用） |
 
 **内部类型**（W3-02，供纯逻辑单测）：
 
@@ -734,14 +788,15 @@ SendChatStreamAsync(prompt, onDelta, ct)（LLMClient.cs）
 | 方法 | 说明 |
 |---|---|
 | `Open()` | 菜单入口，打开/聚焦窗口并设最小尺寸 |
-| `OnGUI()` | 每帧渲染：标题与说明 → 输入区（含字数）→ 操作栏 → 输出区 |
+| `OnEnable()` | W3-03：读取 `EditorPrefs` 中的 `UnityAiAssistant.UseSystemPrompt`（默认 true） |
+| `OnGUI()` | 每帧渲染：标题与说明 → 输入区（含字数与 System Prompt 开关）→ 操作栏 → 输出区 |
 | `OnDisable()` | 窗口关闭时触发 `_requestCts?.Cancel()`，避免回写已销毁窗口 |
-| `DrawHeader()` / `DrawInputArea()` / `DrawActionBar()` / `DrawOutputArea()` | 各区块绘制；操作栏为「设置…」+ 主按钮（发送 / 停止 / 正在停止…）+「清空」 |
+| `DrawHeader()` / `DrawInputArea()` / `DrawActionBar()` / `DrawOutputArea()` | 各区块绘制；输入区含字数与「使用 System Prompt」开关（请求中禁用）；操作栏为「设置…」+ 主按钮（发送 / 停止 / 正在停止…）+「清空」 |
 | `GetPrimaryButtonState(isSending, stopRequested, hasInput)` | internal static：计算主按钮三态（见 §6.7 表） |
 | `FormatStoppedMessage(receivedChars)` | internal static：停止提示文案；有内容 → 「请求已中止，已保留已输出内容（N 字符）。」，无内容 → 「请求已中止（尚未收到回复内容）。」 |
 | `RequestStop()` | 点击「停止」：置 `_stopRequested`、启动 `_stopStopwatch`、打日志、`_requestCts?.Cancel()`、`Repaint()`；不直接碰请求对象 |
 | `Send()` | 防重入、取 trim 后非空问题，`_ = SendAsync(question)` |
-| `SendAsync(question)` | 读配置 → 管状态与 CTS → 先写 `> 问题` → 等 `LLMClient.SendChatStreamAsync`（`delta` 回调里累计 `receivedChars` 并 `AppendOutput(delta)`）→ 按成功/取消/失败补 tokens 或状态行 → finally 恢复状态并打印停止耗时日志 |
+| `SendAsync(question)` | 读配置 → 快照 `systemPrompt`（`_useSystemPrompt ? SystemPrompt.Default : null`）→ 管状态与 CTS → 先写 `> 问题` → 等 `LLMClient.SendChatStreamAsync(question, delta, token, systemPrompt)`（`delta` 回调里累计 `receivedChars` 并 `AppendOutput(delta)`）→ 成功时用 `SystemPrompt.FindMissingSections` 校验并打结构日志，再补 tokens；取消/失败补状态行 → finally 恢复状态并打印停止耗时日志 |
 | `AppendOutput(text)` | 追加文本、滚动到底部、重绘 |
 | `Clear()` | 清空输入/输出/滚动位置并刷新 |
 
@@ -752,9 +807,10 @@ SendChatStreamAsync(prompt, onDelta, ct)（LLMClient.cs）
 - 请求成功显示回复 + `（tokens: prompt=..., completion=..., total=...）`；停止/取消显示 `[已停止] 请求已中止，已保留已输出内容（N 字符）。`；失败显示 `[请求失败] ...`，仅 `Attempts > 1` 时附 `（共尝试 N 次）`。
 - 流式（W3-01）：发送后先输出 `> 问题`，随后每个增量块直接追加；已输出过内容时，结束行前补一个换行；停止或中途失败时**已输出内容保留**，再追加 `[已停止]` / `[请求失败]`。
 - 停止后（W3-02）：输入框内容不清空，主按钮恢复为「发送」，可立即再次发送；Console 输出「点击停止到结束耗时 X ms」。
+- System Prompt（W3-03）：输入区开关默认勾选，切换即写 `EditorPrefs`（重开窗口保留）；请求进行中禁用；请求前快照，改开关不影响已发出的请求。成功后 Console 打印 `System Prompt：已启用/未启用；输出结构检查：完整 / 缺少或顺序不对：…`。
 - 窗口在请求期间关闭：`OnDisable` 取消；`SendAsync` 恢复后先判断 `this == null` 再决定是否写 UI。
 
-**维护注意**：不要在 `OnGUI` 中直接创建/发送请求或做重计算；新增按钮时同步更新 `GetPrimaryButtonState`、禁用条件与 `finally` 状态恢复路径；改停止/取消文案时同步 `AIAssistantWindowTests`。
+**维护注意**：不要在 `OnGUI` 中直接创建/发送请求或做重计算；新增按钮时同步更新 `GetPrimaryButtonState`、禁用条件与 `finally` 状态恢复路径；改停止/取消文案时同步 `AIAssistantWindowTests`；改 System Prompt 开关文案 / 默认值时同步 `EditorPrefs` 键与 `docs/practice/W3-03-system-prompt-compare.md`。
 
 ### 7.6 `AIAssistantSettingsWindow.cs`（设置窗口）
 
@@ -790,14 +846,15 @@ SendChatStreamAsync(prompt, onDelta, ct)（LLMClient.cs）
 
 | 文件 | 测试数 | 覆盖内容 | 典型断言 / 注意点 |
 |---|---|---|---|
-| `LLMClientTests.cs` | 8 | `BuildRequestBody` 精确 JSON（`stream:false` 与 `stream:true` 两种）；`ParseResponse` 正常 / 非法 JSON / 缺 `choices` / 空 body；`TryExtractErrorMessage` 正常与 HTML 体 | 请求体字段顺序与 `stream`、`max_tokens:1024` 固定；空 body 会触发 `JsonUtility` 的 `ArgumentException`，必须归为 `ParseError` |
+| `LLMClientTests.cs` | 11 | `BuildRequestBody` 精确 JSON（`stream:false` / `stream:true` / 带 system / 空白 system）；`ParseResponse` 正常 / 非法 JSON / 缺 `choices` / 空 body；`TryExtractErrorMessage` 正常与 HTML 体 | 请求体字段顺序与 `stream`、`max_tokens:1024` 固定；带 System Prompt 时 system 必须排在 user 前（精确 JSON 断言）；空白 systemPrompt 必须回退为只有 user；空 body 会触发 `JsonUtility` 的 `ArgumentException`，必须归为 `ParseError` |
 | `LLMConfigTests.cs` | 3 | 缺失文件、合法文件（读取值并拼出 `/chat/completions`）、空 Key | 验证 `ValidationError` 文案含「缺少本地配置文件」等 |
 | `LLMErrorHandlingTests.cs` | 16 | 401/402/429/5xx/400/404/422 分类；各状态码提示；`error.message` 追加；3xx HTTP 与网络层 redirect 提示；网络错误关键字分类；常见网络失败翻译；保留原始错误；`IsRetryable`；构造参数默认值与非法参数；`WithAttempts` 不丢数据 | **断言了提示文案**：改 401 / 域名 / 3xx 等文案后必须同步测试；构造参数测试覆盖 `timeoutSeconds <= 0`、`maxRetries < 0`、`retryBaseDelayMilliseconds < 0` |
 | `LLMConfigSecurityTests.cs` | 14 | 仅环境变量（无文件）可用；环境变量 > 会话 > 文件；文件 Key；缺文件/空 Key 报未配置；保存后读回；保存参数校验；非 http/https 读取被拒与保存被拒；掩码不泄全 Key；会话 Key 设置/清除；配置路径偏好与恢复默认；默认路径位于项目外 | `[TearDown]` 调 `ClearSessionApiKey()`；环境变量通过 `LoadFrom` 注入，不改真实环境；保存测试用临时路径 |
 | `SseParserTests.cs` | 12 | 单个/多个 `data:` 块；首块仅 `role`；一行被切到两次 `Feed`；**UTF-8 汉字字节跨块不乱码**；CRLF 与 `event:`/`id:` 等非 data 行；`finish_reason` + `usage`；`[DONE]` 后忽略后续字节；非法 JSON → `HasError` 非 API 错误；`error` 块 → `HasError` 且 `IsApiError`；`Complete()` 补无换行尾行；空数据/超长行 | 纯字符串/字节测试，不联网；使用 `Encoding.UTF8.GetBytes` 构造，可直接从 `W3-01-sse-sample.txt` 摘片段 |
+| `SystemPromptTests.cs` | 6 | `Default` 含角色 / 2022.3 / 范围 / 硬约束 / 可直接编译 / 依赖 / 简体中文；三节标题顺序正确且含 ` ```csharp `；`FindMissingSections`：完整 → 空、缺「注意事项」、乱序「代码」、null / 空串 → 三节全缺 | 断言的是 Prompt 文案关键字，**改 `SystemPrompt.Default` 措辞时必须同步**（W3-03 曾因断言「可编译」而实际文案是「可直接编译」失败一次） |
 | `AIAssistantWindowTests.cs` | 7 | 主按钮状态机：空闲有/无输入、请求中、请求中且输入为空仍可停、已点停止 → 「正在停止…」禁用；停止文案：有内容报保留字数、无内容报尚未收到 | 只测 `AIAssistantWindow` 的 `internal static` 纯逻辑（不创建窗口、不联网）；改按钮文案或停止提示后同步 |
 
-**怎么跑**：Unity 菜单 `Window → General → Test Runner` → `EditMode` → `Run All`，应为 **60 passed**。根据 `AGENTS.md` 要求，改完代码、提示文案或错误信息后**全量跑一遍**。
+**怎么跑**：Unity 菜单 `Window → General → Test Runner` → `EditMode` → `Run All`，应为 **69 passed**。根据 `AGENTS.md` 要求，改完代码、提示文案或错误信息后**全量跑一遍**。
 
 **扩展测试约定**：新测试放对应文件（或按新主题新建文件并在此表加行）；不读真实 Key、不写仓库目录、不依赖网络；涉及 `internal` 成员可直接调用（同一程序集 `Assembly-CSharp-Editor`）。
 
@@ -810,6 +867,7 @@ SendChatStreamAsync(prompt, onDelta, ct)（LLMClient.cs）
 | `docs/practice/W1-04-review-sample.cs` | W1-04 代码审查练习素材（故意含问题的示例），不参与编译、不在 `Assets/` 下；假 Key 已改为占位文字 |
 | `docs/practice/W3-01-sse-sample.txt` | W3-01 用 `curl.exe -N --noproxy "*"` 抓到的真实 SSE 原始响应（201 行 / 100 条 `data:`），只含模型回复，不含 Key |
 | `docs/practice/W3-01-sse-notes.md` | W3-01 的 SSE 结构分析（首块 `role`、末块 `finish_reason`+`usage`、`[DONE]`、响应 `model` 与请求不一致等）与实现要点 |
+| `docs/practice/W3-03-system-prompt-compare.md` | W3-03 有 / 无 System Prompt 对比记录：Prompt 四要素、请求体与日志对比、结构检查结果（未启用三节全缺 / 启用三节完整）与复现步骤 |
 
 ### 7.9 `SseParser.cs`（SSE 增量解析器）
 
@@ -869,6 +927,41 @@ SendChatStreamAsync(prompt, onDelta, ct)（LLMClient.cs）
 - 所有跨线程共享状态（`_parser`、`_pendingEvents`、`_rawBuffer`）的读写都在 `_gate` 锁内；新增成员保持同样约定。
 - 不要在这里直接回调 UI 或 `Repaint()`：UI 更新必须发生在 `LLMClient` 的主线程分发阶段。
 
+### 7.11 `SystemPrompt.cs`（System Prompt 与输出结构校验）
+
+- **位置 / 命名空间**：`Assets/Editor/Core/SystemPrompt.cs`，`UnityAiAssistant.Editor.Core`
+- **类型**：`public static class SystemPrompt`
+- **职责**：提供默认 System Prompt 文本、固定三节标题常量、以及按标题校验回复结构的纯函数；不碰网络、不碰 UI、不拼请求体。
+- **依赖**：`System`、`System.Collections.Generic`（无 Unity 依赖）。
+
+**常量与静态字段**：
+
+| 成员 | 值 / 说明 |
+|---|---|
+| `ConclusionHeading` | `"## 结论"` |
+| `CodeHeading` | `"## 代码"` |
+| `NotesHeading` | `"## 注意事项"` |
+| `CodeFence` | `"```csharp"`（约定所有代码放在该代码块内） |
+| `SectionHeadings` | `string[]`：三节标题按输出顺序排列 |
+| `Default` | 643 字符 System Prompt：角色与背景 → `【回答范围】` → `【硬约束】` → `【输出格式】`（对应第 1 周四要素模板） |
+
+**方法**：
+
+| 方法 | 说明 |
+|---|---|
+| `HasExpectedStructure(reply)` | `FindMissingSections(reply).Length == 0` |
+| `FindMissingSections(reply)` | 依次 `IndexOf` 三节标题；缺失或出现位置早于上一节（顺序不对）则记入结果，返回去掉 `## ` 前缀的节名（`结论` / `代码` / `注意事项`）；结构完整返回空数组；null / 空串返回三节全缺 |
+
+**调用关系**：
+- `AIAssistantWindow.SendAsync` 按开关把 `Default` 作为 `systemPrompt` 传给 `LLMClient.SendChatStreamAsync`，成功后调用 `FindMissingSections(result.Content)` 打印结构检查日志。
+- `SystemPromptTests` 直接校验常量内容与校验函数。
+
+**维护注意**：
+- 改 `Default` 文案（尤其三节标题）时同步：标题常量、`SystemPromptTests` 断言、`docs/practice/W3-03-system-prompt-compare.md`；标题只保留在常量里，不要在各处手写字符串。
+- 新增第四节或调整顺序时同步 `FindMissingSections` 的遍历顺序与测试。
+- 不要在 `Default` 里写某一次的具体问题；它只写长期人设、范围和格式，具体任务放 user message。
+- 提示词里的「不要伪代码 / TODO / 省略」与 `AGENTS.md` 红线「不写占位代码」一致，改红线时同步检查。
+
 ---
 
 ## 8. 配置、外部接口与日志
@@ -899,6 +992,7 @@ Authorization: Bearer <API Key>
 {
     "model": "deepseek-chat",
     "messages": [
+        { "role": "system", "content": "System Prompt（W3-03 起默认带上，窗口开关可关闭）" },
         { "role": "user", "content": "用户的问题" }
     ],
     "stream": false,
@@ -906,7 +1000,8 @@ Authorization: Bearer <API Key>
 }
 ```
 
-> 流式请求（`SendChatStreamAsync`，W3-01）只把 `"stream"` 改为 `true`，其余字段相同。
+> 流式请求（`SendChatStreamAsync`，W3-01）只把 `"stream"` 改为 `true`，其余字段相同。  
+> W3-03：可选 `system` 消息必须排在最前（默认 `SystemPrompt.Default`，643 字符）；未启用时 `messages` 只有 `user` 一条，与旧请求体逐字节一致。`stream:true` 时同样适用。
 
 **成功响应（节选字段）**：
 
@@ -950,11 +1045,13 @@ data: [DONE]
 | `[LLMClient] 请求超时（超过 30 秒）...` / 各类错误中文提示 | 失败最终原因 | Warning |
 | `[LLMClient] 响应解析失败：...` | JSON 结构不符合预期 | Warning |
 | `[AI 助手] 发送时发生未预期异常：...` | 窗口侧兜底异常（正常不应出现） | Error |
-| `[LLMClient] POST {url}（流式）` + `请求体: {...}` | 流式请求开始（**不含 Key**） | Log |
+| `[LLMClient] POST {url}（流式，已使用 System Prompt N 字符）` 或 `（流式，未使用 System Prompt）` + `请求体: {...}` | 流式请求开始（**不含 Key**）；W3-03 起标注是否带 system 消息及字符数 | Log |
 | `[LLMClient] 流式请求成功：prompt_tokens=...，completion_tokens=...，total_tokens=...，增量块=N，共 M 字符` | 流式完成与用量 | Log |
 | `[LLMClient] 流式请求已取消：已收到 N 个增量块、M 字符，已中止 UnityWebRequest（发起后 X.XX 秒）。` | 流式取消（`Abort()` 后打印；窗口仍保留已输出内容） | Log |
 | `[AI 助手] 用户点击停止，正在中止请求…` | 用户点击「停止」、置位取消令牌 | Log |
 | `[AI 助手] 请求已停止：点击停止到结束耗时 X ms，已保留 N 字符，按钮已恢复为「发送」。` | 停止流程结束（「耗时」应远小于 1000 ms，用于验收「1 秒内结束」） | Log |
+| `[AI 助手] System Prompt：已启用；输出结构检查：完整（结论 → 代码 → 注意事项）。` | W3-03 成功后的结构检查（启用了 System Prompt 且三节齐全） | Log |
+| `[AI 助手] System Prompt：未启用；输出结构检查：缺少或顺序不对：结论、代码、注意事项。` | W3-03 对比组（未启用 System Prompt 时常见三节全缺） | Log |
 | `[LLMClient] 第 n/3 次流式请求失败（Kind）：原因，x 秒后重试。` | 流式自动重试前（仅尚未输出内容时） | Warning |
 | `[LLMClient] 流式请求超时（超过 30 秒没有收到新内容）：...` | 流式空闲超时 | Warning |
 | `[LLMClient] 流式响应提前结束（未收到 [DONE] 或 finish_reason）：...` / `流式响应返回错误：...` | 流被截断 / 接口 error 块 / 非法 JSON | Warning |
