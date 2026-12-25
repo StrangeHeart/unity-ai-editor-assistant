@@ -27,6 +27,8 @@ namespace UnityAiAssistant.Editor.Core
     ///   流式的超时口径是「空闲超时」（多久没收到新字节），不是总时长超时，避免长回答被硬切；
     ///   重试只在还没向界面输出任何内容之前生效，避免重试导致半截回答重复。
     ///   非流式的 <see cref="SendChatAsync"/> 保留（接口兼容 + 单测使用）。
+    /// - W3-03：请求体支持可选的 system 消息（在 messages 里排在 user 之前）；传入 null / 空白时不发 system 消息，
+    ///   与旧请求体完全一致（便于同一问题在「有 / 无 System Prompt」下做对比）。System Prompt 文本见 <see cref="SystemPrompt.Default"/>。
     /// </summary>
     public sealed class LLMClient
     {
@@ -78,7 +80,8 @@ namespace UnityAiAssistant.Editor.Core
         /// </summary>
         /// <param name="prompt">用户输入的问题（非空）。</param>
         /// <param name="cancellationToken">用于取消请求（含重试等待）；取消后返回 Kind = Cancelled 的结果。</param>
-        public async Task<LLMResult> SendChatAsync(string prompt, CancellationToken cancellationToken = default)
+        /// <param name="systemPrompt">可选 System Prompt（W3-03）；为 null 或空白时请求体只有 user 消息。</param>
+        public async Task<LLMResult> SendChatAsync(string prompt, CancellationToken cancellationToken = default, string systemPrompt = null)
         {
             if (string.IsNullOrWhiteSpace(prompt))
             {
@@ -95,11 +98,11 @@ namespace UnityAiAssistant.Editor.Core
                 return LLMResult.Failure(LLMResult.ErrorKind.Cancelled, "请求已取消。");
             }
 
-            string requestJson = BuildRequestBody(_config.Model, prompt, DefaultMaxTokens);
+            string requestJson = BuildRequestBody(_config.Model, prompt, DefaultMaxTokens, stream: false, systemPrompt: systemPrompt);
             string url = _config.ChatCompletionsUrl;
 
             // 验收要求：请求体打印到 Console，且与 curl / Postman 验证过的一致（请求体不含 Key）。
-            Debug.Log($"{LogPrefix} POST {url}\n请求体: {requestJson}");
+            Debug.Log($"{LogPrefix} POST {url}（{DescribeSystemPrompt(systemPrompt)}）\n请求体: {requestJson}");
 
             int totalAttempts = _maxRetries + 1;
             LLMResult lastResult = null;
@@ -171,7 +174,8 @@ namespace UnityAiAssistant.Editor.Core
         /// <param name="prompt">用户输入的问题（非空）。</param>
         /// <param name="onDelta">增量文本回调（可为 null，仅收集最终文本）。</param>
         /// <param name="cancellationToken">用于取消请求（含重试等待与空闲等待）。</param>
-        public async Task<LLMResult> SendChatStreamAsync(string prompt, Action<string> onDelta, CancellationToken cancellationToken = default)
+        /// <param name="systemPrompt">可选 System Prompt（W3-03）；为 null 或空白时请求体只有 user 消息。</param>
+        public async Task<LLMResult> SendChatStreamAsync(string prompt, Action<string> onDelta, CancellationToken cancellationToken = default, string systemPrompt = null)
         {
             if (string.IsNullOrWhiteSpace(prompt))
             {
@@ -188,9 +192,9 @@ namespace UnityAiAssistant.Editor.Core
                 return LLMResult.Failure(LLMResult.ErrorKind.Cancelled, "请求已取消。");
             }
 
-            string requestJson = BuildRequestBody(_config.Model, prompt, DefaultMaxTokens, stream: true);
+            string requestJson = BuildRequestBody(_config.Model, prompt, DefaultMaxTokens, stream: true, systemPrompt: systemPrompt);
             string url = _config.ChatCompletionsUrl;
-            Debug.Log($"{LogPrefix} POST {url}（流式）\n请求体: {requestJson}");
+            Debug.Log($"{LogPrefix} POST {url}（流式，{DescribeSystemPrompt(systemPrompt)}）\n请求体: {requestJson}");
 
             int totalAttempts = _maxRetries + 1;
             LLMResult lastResult = null;
@@ -639,20 +643,46 @@ namespace UnityAiAssistant.Editor.Core
         /// <summary>拼装非流式请求体 JSON（model / messages / stream:false / max_tokens），供 SendChatAsync 与测试使用。</summary>
         internal static string BuildRequestBody(string model, string prompt, int maxTokens)
         {
-            return BuildRequestBody(model, prompt, maxTokens, stream: false);
+            return BuildRequestBody(model, prompt, maxTokens, stream: false, systemPrompt: null);
         }
 
         /// <summary>拼装请求体 JSON：stream=true 时服务端会以 SSE 分块推送（每块为 `data: {json}`，最后 `data: [DONE]`）。</summary>
         internal static string BuildRequestBody(string model, string prompt, int maxTokens, bool stream)
         {
+            return BuildRequestBody(model, prompt, maxTokens, stream, null);
+        }
+
+        /// <summary>
+        /// W3-03：拼装请求体 JSON，支持可选 system 消息。
+        /// 有 System Prompt 时 messages = [system, user]（system 必须在最前）；为 null / 空白时只发 user，保持旧行为不变。
+        /// </summary>
+        internal static string BuildRequestBody(string model, string prompt, int maxTokens, bool stream, string systemPrompt)
+        {
+            ChatMessage userMessage = new ChatMessage { role = "user", content = prompt };
+            ChatMessage[] messages = string.IsNullOrWhiteSpace(systemPrompt)
+                ? new[] { userMessage }
+                : new[]
+                {
+                    new ChatMessage { role = "system", content = systemPrompt },
+                    userMessage
+                };
+
             ChatRequestBody body = new ChatRequestBody
             {
                 model = model,
-                messages = new[] { new ChatMessage { role = "user", content = prompt } },
+                messages = messages,
                 stream = stream,
                 max_tokens = maxTokens
             };
             return JsonUtility.ToJson(body);
+        }
+
+        /// <summary>日志里标注本次请求是否带 System Prompt（含字符数），方便在 Console 区分对比的两组请求。</summary>
+        private static string DescribeSystemPrompt(string systemPrompt)
+        {
+            return string.IsNullOrWhiteSpace(systemPrompt)
+                ? "未使用 System Prompt"
+                : $"已使用 System Prompt {systemPrompt.Length} 字符";
         }
 
         /// <summary>构造 UnityWebRequest：UTF-8 JSON 请求体 + Bearer 鉴权头（Key 只在请求头里，不写日志）。</summary>

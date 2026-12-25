@@ -15,6 +15,8 @@ namespace UnityAiAssistant.Editor.UI
     /// W3-01 起改为流式输出：回复逐块追加显示（逐字出现），30 秒没有新内容才算超时，收到内容后失败不再重试。
     /// W3-02 起「发送 / 停止」合并为同一个主按钮：空闲显示「发送」，请求中切换为「停止」，点击后下一帧中止
     /// UnityWebRequest 并保留已输出内容；点击停止到请求结束的耗时打印到 Console 便于验收，结束后按钮恢复可再次发送。
+    /// W3-03 起请求默认带上 System Prompt（角色「Unity 资深工具工程师」+ 固定输出结构「结论 / 代码 / 注意事项」）；
+    /// 窗口可关闭该开关做「有 / 无 System Prompt」对比，成功后 Console 会打印结构检查结果（`[AI 助手] System Prompt：…`）。
     /// </summary>
     public class AIAssistantWindow : EditorWindow
     {
@@ -43,6 +45,7 @@ namespace UnityAiAssistant.Editor.UI
 
         private const string WindowTitle = "AI 助手";
         private const string MenuPath = "Window/AI 助手";
+        private const string UseSystemPromptPrefKey = "UnityAiAssistant.UseSystemPrompt";
 
         private string _inputText = string.Empty;
         private string _outputText = string.Empty;
@@ -50,6 +53,9 @@ namespace UnityAiAssistant.Editor.UI
         private bool _isSending;
         private bool _stopRequested;
         private CancellationTokenSource _requestCts;
+
+        /// <summary>W3-03：是否在请求里带上 System Prompt（默认开启，开关状态存 EditorPrefs，跨窗口会话保留）。</summary>
+        private bool _useSystemPrompt = true;
 
         /// <summary>「点击停止 → 请求真正结束」的计时器，仅用于 Console 日志验证 1 秒内结束。</summary>
         private System.Diagnostics.Stopwatch _stopStopwatch;
@@ -71,6 +77,12 @@ namespace UnityAiAssistant.Editor.UI
             DrawOutputArea();
         }
 
+        private void OnEnable()
+        {
+            // W3-03：读取上次的 System Prompt 开关（默认开启）。
+            _useSystemPrompt = EditorPrefs.GetBool(UseSystemPromptPrefKey, true);
+        }
+
         private void OnDisable()
         {
             // 窗口关闭时取消进行中的请求，避免请求完成后回写已销毁的窗口。
@@ -84,6 +96,7 @@ namespace UnityAiAssistant.Editor.UI
                 $"流式输出：回复逐块显示（逐字出现）。超过 {LLMClient.DefaultTimeoutSeconds} 秒没有收到新内容视为超时；" +
                 $"在输出任何内容前失败会自动重试最多 {LLMClient.DefaultMaxRetries} 次（已输出后不重试，避免重复）。\n" +
                 "请求中主按钮会变成「停止」：点击后立即中止请求并保留已输出内容，结束后可再次发送。\n" +
+                "默认使用 System Prompt（Unity 资深工具工程师 + 固定输出「结论 / 代码 / 注意事项」）；可取消勾选做「有无 System Prompt」对比，Console 会打印结构检查结果。\n" +
                 "Key 来源（环境变量 / 临时输入 / 仓库外本地配置）见左侧「设置…」；请求体与结果打印到 Console。",
                 MessageType.Info);
             EditorGUILayout.Space(4f);
@@ -94,6 +107,19 @@ namespace UnityAiAssistant.Editor.UI
             EditorGUILayout.LabelField("输入", EditorStyles.boldLabel);
             _inputText = EditorGUILayout.TextArea(_inputText, GUILayout.Height(80f), GUILayout.ExpandWidth(true));
             EditorGUILayout.LabelField($"{_inputText.Length} 字", EditorStyles.miniLabel);
+
+            // W3-03：System Prompt 开关（请求进行中禁用，避免误解「改开关能影响已发出的请求」）。
+            using (new EditorGUI.DisabledScope(_isSending))
+            {
+                bool useSystemPrompt = EditorGUILayout.ToggleLeft(
+                    "使用 System Prompt（Unity 资深工具工程师 + 固定输出：结论 / 代码 / 注意事项）",
+                    _useSystemPrompt);
+                if (useSystemPrompt != _useSystemPrompt)
+                {
+                    _useSystemPrompt = useSystemPrompt;
+                    EditorPrefs.SetBool(UseSystemPromptPrefKey, _useSystemPrompt);
+                }
+            }
         }
 
         private void DrawActionBar()
@@ -225,6 +251,8 @@ namespace UnityAiAssistant.Editor.UI
         /// 流式下「> 问题」标题先写入，随后每个增量块紧跟其后；取消或失败时已输出的内容保留在界面上。
         /// W3-02：用户点「停止」时被取消（Kind = Cancelled）会写 [已停止] 提示；finally 负责把按钮恢复成「发送」，
         /// 并把「点击停止 → 请求结束」的耗时打到 Console；输入框内容未被清空，可立即再次发送。
+        /// W3-03：按开关决定是否带 System Prompt（请求发出前快照，请求中途改开关不影响本次请求）；
+        /// 成功后按固定三节标题校验回复结构，并把「是否启用 + 结构是否完整」打印到 Console 便于对比验收。
         /// </summary>
         private async Task SendAsync(string question)
         {
@@ -234,6 +262,9 @@ namespace UnityAiAssistant.Editor.UI
                 AppendOutput($"> {question}\n[配置错误] {config.ValidationError}\n\n");
                 return;
             }
+
+            // 请求前快照：带 System Prompt（SystemPrompt.Default）或不带（null，请求体只有 user 消息）。
+            string systemPrompt = _useSystemPrompt ? SystemPrompt.Default : null;
 
             _isSending = true;
             _stopRequested = false;
@@ -261,7 +292,8 @@ namespace UnityAiAssistant.Editor.UI
                         receivedChars += delta.Length;
                         AppendOutput(delta);
                     },
-                    _requestCts.Token);
+                    _requestCts.Token,
+                    systemPrompt);
 
                 if (this == null)
                 {
@@ -273,6 +305,13 @@ namespace UnityAiAssistant.Editor.UI
 
                 if (result.IsSuccess)
                 {
+                    // W3-03：验收依据——Console 里这行直接给出「有无 System Prompt」与「三节标题是否齐全」。
+                    string[] missingSections = SystemPrompt.FindMissingSections(result.Content);
+                    string structureText = missingSections.Length == 0
+                        ? "完整（结论 → 代码 → 注意事项）"
+                        : $"缺少或顺序不对：{string.Join("、", missingSections)}";
+                    Debug.Log($"[AI 助手] System Prompt：{(systemPrompt != null ? "已启用" : "未启用")}；输出结构检查：{structureText}。");
+
                     AppendOutput(
                         $"{separator}（tokens: prompt={result.PromptTokens}, completion={result.CompletionTokens}, total={result.TotalTokens}）\n\n");
                 }
