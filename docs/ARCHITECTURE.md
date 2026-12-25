@@ -1,7 +1,7 @@
 # 项目说明与架构（从建项到当前）
 
 > 仓库：`unity-ai-editor-assistant`  
-> 最后更新：2026-12-22 ｜ 对应代码状态：`bdb4f94` ｜ 阶段：第 2 周完成（W2-01 ~ W2-06）  
+> 最后更新：2026-12-25 ｜ 对应代码状态：`36a5f20` ｜ 阶段：第 3 周进行中（W3-01 完成，共 53 个测试）  
 > 维护约定：本文档只写**已经发生的事实**；每次任务收尾按 [§9 维护清单](#9-如何扩展本文档维护约定) 补充。新增/修改脚本、调用链、配置项、错误类型后必须同步本文件。
 
 ## 目录
@@ -40,14 +40,14 @@
 
 **是什么**：在 Unity Editor 中接入大模型（LLM）的编辑器工具。当前已实现「在编辑器窗口里向 DeepSeek（OpenAI 兼容接口）提问并显示回复」的最小闭环；后续向代码审查、生成 Editor 脚本、Tool Calling 驱动编辑器操作扩展。
 
-**当前能力（截至第 2 周）**：
+**当前能力（截至 2026-12-25，W3-01）**：
 
-- 菜单 `Window/AI 助手` 打开聊天窗口：输入问题 → 异步请求 → 显示回复与 token 用量。
+- 菜单 `Window/AI 助手` 打开聊天窗口：输入问题 → **流式**请求（SSE，`stream:true`）→ 回复逐块追加显示 → 结束显示 token 用量；非流式 `SendChatAsync` 仍保留可用。
 - 失败可读：超时 / 网络 / 401 / 402 / 429 / 5xx / 解析失败 / 未配置 / 取消，分类给出中文提示。
-- 自动重试：对临时性错误按 1s、2s 退避重试，最多重试 2 次（共 3 次尝试）。
-- 请求可取消：请求中可点「取消」，关闭窗口自动取消；取消不影响编辑器的其他操作。
+- 自动重试：对临时性错误按 1s、2s 退避重试，最多重试 2 次（共 3 次尝试）；流式下只在**尚未输出任何内容前**失败才重试。
+- 请求可取消：请求中可点「取消」，关闭窗口自动取消；流式取消时保留已输出内容。
 - API Key 安全存储：环境变量 / 设置页临时 Key（仅内存）/ 仓库外本地配置三级优先，另有旧位置回退；界面只显示掩码。
-- 40 个 EditMode 测试全绿；不进入 Player 构建（仅 Editor 程序集）。
+- 53 个 EditMode 测试全绿；不进入 Player 构建（仅 Editor 程序集）。
 
 **边界与技术栈**：
 
@@ -72,30 +72,35 @@ unity-ai-editor-assistant/
 ├─ Assets/
 │  ├─ Editor/                       # 编辑器代码（不进入 Player 构建）
 │  │  ├─ Core/                      # 纯逻辑与配置：不依赖 UI
-│  │  │  ├─ LLMClient.cs            # 请求、超时、重试、取消、响应解析
+│  │  │  ├─ LLMClient.cs            # 请求（普通 / 流式 SSE）、超时、重试、取消、响应解析
 │  │  │  ├─ LLMConfig.cs            # 配置读取/保存/校验/Key 安全/路径
-│  │  │  └─ LLMResult.cs            # 请求结果与错误分类
+│  │  │  ├─ LLMResult.cs            # 请求结果与错误分类
+│  │  │  ├─ SseParser.cs            # SSE 增量解析（字节缓冲 → Delta / Done 事件，纯逻辑）
+│  │  │  └─ SseDownloadHandler.cs   # DownloadHandlerScript：收字节 → 喂解析器 → 事件入队
 │  │  └─ UI/                        # EditorWindow 面板
 │  │     ├─ AIAssistantWindow.cs           # 聊天窗口 Window/AI 助手
 │  │     └─ AIAssistantSettingsWindow.cs   # 设置窗口 Window/AI 助手设置
-│  ├─ Tests/Editor/                 # EditMode 测试（40 个）
-│  │  ├─ LLMClientTests.cs          # 7 个：请求体 / 响应解析 / 错误体提取
+│  ├─ Tests/Editor/                 # EditMode 测试（53 个）
+│  │  ├─ LLMClientTests.cs          # 8 个：请求体（含 stream:true）/ 响应解析 / 错误体提取
 │  │  ├─ LLMConfigTests.cs          # 3 个：配置文件读取与校验
 │  │  ├─ LLMErrorHandlingTests.cs   # 16 个：状态码 / 中文提示 / 网络错误 / 重试判定
-│  │  └─ LLMConfigSecurityTests.cs  # 14 个：Key 优先级 / 保存删除 / 掩码 / 路径偏好
+│  │  ├─ LLMConfigSecurityTests.cs  # 14 个：Key 优先级 / 保存删除 / 掩码 / 路径偏好
+│  │  └─ SseParserTests.cs          # 12 个：分块/跨块行/UTF-8 汉字跨块/usage/[DONE]/错误块
 │  └─ Scenes/SampleScene.unity      # 默认场景（未使用）
 ├─ Packages/manifest.json           # 包依赖（含 cursor 集成、test-framework 1.1.33）
 ├─ ProjectSettings/                 # Unity 工程设置（按红线不随意修改）
 ├─ docs/
 │  ├─ ARCHITECTURE.md               # 本文档：项目说明与架构
 │  ├─ weekly/                       # 周复盘：_template.md、week1.md、week2.md
-│  └─ practice/                     # 第 1~2 周练习与记录
+│  └─ practice/                     # 第 1~3 周练习与记录
 │     ├─ W1-04-prompts.md           # W1-04 A/B 提示词
 │     ├─ W1-04-compare.md           # W1-04 A/B 对比结论
 │     ├─ W1-04-review-sample.cs     # W1-04 审查练习素材（不参与编译）
 │     ├─ W1-05-api-test.md          # W1-05 接口验证记录
 │     ├─ w1-05-ask.ps1 / .sh        # W1-05 手动测试脚本（读旧版本地配置）
-│     └─ W2-05-review.md            # W2-05 代码审查记录（13 条 → 采纳 5 / 不采纳 8）
+│     ├─ W2-05-review.md            # W2-05 代码审查记录（13 条 → 采纳 5 / 不采纳 8）
+│     ├─ W3-01-sse-sample.txt       # W3-01 真实 SSE 原始抓包（curl -N，100 条 data:）
+│     └─ W3-01-sse-notes.md         # W3-01 SSE 结构分析与实现要点
 ├─ AGENTS.md                        # 项目约定 v0.2（AI 协作前必读）
 ├─ README.md                        # 仓库说明与入口
 ├─ .gitignore                       # 忽略 Library/Temp/Logs/UserSettings 等
@@ -109,7 +114,7 @@ unity-ai-editor-assistant/
 ## 4. 改动时间线（从建项开始）
 
 > 日期均为**实际提交日期**（与八周计划表里的「计划周日期」不同：第 2 周提前在 12-21 ~ 12-22 完成）。  
-> 统计：建项至今共 21 次提交（第 1 周 8 次 + 第 2 周前环境准备 3 次 + 第 2 周 10 次），另加本文档提交。
+> 统计：建项至今共 24 次提交（第 1 周 8 次 + 第 2 周前环境准备 3 次 + 第 2 周 10 次 + 文档与口径 2 次 + W3-01 1 次）。
 
 ### 4.1 总览
 
@@ -118,7 +123,8 @@ unity-ai-editor-assistant/
 | 建项与第 1 周 | 2026-12-17 ~ 12-19 | 8 | Unity 工程、`.gitignore`、`AGENTS.md` v0.1、W1-04/W1-05 练习、第 1 周复盘 |
 | 第 2 周前环境准备 | 2026-12-19 | 3 | `com.boxqkrtm.ide.cursor`、场景同步、`.cursorignore` |
 | 第 2 周（最小闭环） | 2026-12-21 ~ 12-22 | 10 | EditorWindow、LLMClient、超时/重试、Key 安全存储与设置页、Code Review 修复、周复盘（8 次任务提交 + 2 次口径修正提交） |
-| 本文档 | 2026-12-22 | 1 | 新增 `docs/ARCHITECTURE.md`，并同步 README / AGENTS 入口 |
+| 本文档与口径 | 2026-12-22 | 2 | 新增 `docs/ARCHITECTURE.md` 并同步入口；周复盘模板不再统计工时 |
+| 第 3 周（交互升级，进行中） | 2026-12-25 | 1 | W3-01 SSE 流式输出：`SseParser`、`SseDownloadHandler`、`SendChatStreamAsync`、窗口逐字显示（测试 40 → 53） |
 
 ### 4.2 建项与第 1 周（2026-12-17 ~ 12-19）
 
@@ -170,6 +176,14 @@ unity-ai-editor-assistant/
 - 新文件带 `.meta` 一起提交；根目录 `.csproj` 由 Unity 的 Cursor 包自动重建，不入库。
 - 推送：先试 7897 代理，失败再清掉代理环境变量直连（详见 `AGENTS.md` 已知坑）。
 
+### 4.6 第 3 周：交互升级 — 流式输出与上下文（2026-12-25 起）
+
+| 提交 | 时间 | 任务 | 改动要点 | 影响脚本 / 文件 |
+|---|---|---|---|---|
+| `36a5f20` | 12-25 15:46 | W3-01 | 接入 SSE 流式输出：新增 `SseParser`（字节缓冲按行解码，处理 `delta.content` / `finish_reason` / `usage` / `[DONE]` / error 块 / 非法 JSON）与 `SseDownloadHandler`（`DownloadHandlerScript` 收字节 → 喂解析器 → 事件入队）；`LLMClient` 新增 `SendChatStreamAsync`（`stream:true`、空闲超时、输出前才重试、每帧合并增量）；窗口改为流式追加显示；新增 `SseParserTests` 12 个 + 请求体 `stream:true` 1 个（累计 53）；抓包与分析见 `docs/practice/W3-01-sse-sample.txt`、`W3-01-sse-notes.md` | `SseParser.cs`、`SseDownloadHandler.cs`、`LLMClient.cs`、`AIAssistantWindow.cs`、`SseParserTests.cs`、`LLMClientTests.cs`、`docs/practice/W3-01-*` |
+
+**这一阶段解决了什么**：把「整段回复等完才显示」改成「逐字出现」，首字延迟从数秒降到网络首包到达即可显示；同时验证了流式特有的三个边界——UTF-8 汉字跨块不乱码、长回答按「空闲超时」而不是总时长切断、已输出内容后失败不重试。
+
 ---
 
 ## 5. 架构与模块职责
@@ -186,8 +200,10 @@ unity-ai-editor-assistant/
                 ▼                                                ▼
 ┌──────────────────────────── Core 层（UnityAiAssistant.Editor.Core）───────────────────────────┐
 │  LLMConfig.cs                    LLMClient.cs                          LLMResult.cs           │
-│  配置读取 / Key 优先级 / 校验      POST 请求 / 超时 / 重试 / 取消 / 解析    结果对象 / 错误分类   │
-│  保存 / 删除 / 掩码 / 路径偏好     错误翻译为中文提示                                                 │
+│  配置读取 / Key 优先级 / 校验      POST 请求 / 流式 SSE / 超时 / 重试     结果对象 / 错误分类   │
+│  保存 / 删除 / 掩码 / 路径偏好     取消 / 解析 / 中文提示                                            │
+│                                  SseParser.cs          SseDownloadHandler.cs                  │
+│                                  SSE 增量解析（纯逻辑）  DownloadHandlerScript 收字节并入队     │
 └───────────────┬───────────────────────────────────────────────────────────────────────────────┘
                 │ HTTPS POST {baseUrl}/chat/completions（Bearer 放请求头，不写日志）
                 ▼
@@ -212,8 +228,10 @@ unity-ai-editor-assistant/
 | 模块 | 对外职责 | 不负责 |
 |---|---|---|
 | `LLMConfig` | 决定「用哪个 Key、哪个地址、哪个模型」；读写本地配置；校验 `baseUrl`；掩码 | 不发请求、不管重试、不碰 UI |
-| `LLMClient` | 发请求、超时、重试、取消、解析成功/失败响应、生成中文提示、打日志 | 不读写配置文件、不碰 EditorWindow、不保存历史 |
+| `LLMClient` | 发请求（普通 / 流式 SSE）、超时、重试、取消、解析成功/失败响应、生成中文提示、打日志 | 不读写配置文件、不碰 EditorWindow、不保存历史 |
 | `LLMResult` | 承载一次调用的结果（成功内容 / token / 错误类别 / 尝试次数） | 不做 I/O、不管状态机 |
+| `SseParser` | 把任意切分的 SSE 字节流解析成 `Delta` / `Done` 事件，并收集 `usage` / `finish_reason` / 错误 | 不碰网络、不碰 UnityAPI 之外的线程或界面，不发回调 |
+| `SseDownloadHandler` | `DownloadHandlerScript` 子类：`ReceiveData` 收字节 → 喂 `SseParser` → 事件入队（加锁）；保留前 4KB 原始文本供错误提取 | 不解析业务语义、不调用 UI |
 | `AIAssistantWindow` | 交互：输入、按钮状态、取消、输出区、生命周期（关窗取消） | 不解析 JSON、不拼请求体 |
 | `AIAssistantSettingsWindow` | 交互：展示配置状态与来源、输入 Key、保存/删除/迁移/改路径 | 不直接读写文件（全部委托 `LLMConfig`） |
 | 测试 | 锁定请求体格式、解析、错误分类、提示文案、Key 优先级与磁盘行为 | 不发真实网络请求 |
@@ -223,6 +241,8 @@ unity-ai-editor-assistant/
 ## 6. 代码调用流程
 
 ### 6.1 发送一条消息：主链路
+
+> W3-01 起窗口默认走**流式**（`SendChatStreamAsync`），流程见 [§6.6](#66-流式发送w3-01-起的主链路)；本节描述的 `SendChatAsync`（非流式）仍保留可用、有测试覆盖。
 
 ```
 [菜单 Window/AI 助手] → AIAssistantWindow.Open() → GetWindow<AIAssistantWindow>("AI 助手")
@@ -389,6 +409,7 @@ LLMConfig.Load()
 - 取消动作**不在回调线程里执行**；`CancellationToken` 只被读取，`Abort()` 与 UI 更新都在 Unity 主线程（`await Task.Yield()` 之后）。
 - 等待最多延迟 1 帧（编辑器下一帧），即可感知取消。
 - 取消后保留已输入的问题与已有输出，按钮恢复可发送。
+- 流式（W3-01）：同一套「主线程逐帧检查」；取消时除 `Abort()` 外，窗口已通过 `onDelta` 显示的内容**不回滚**，只在末尾追加 `[已取消]`（流程见 §6.6）。
 
 ### 6.5 设置页操作流程（`Window/AI 助手设置`）
 
@@ -408,6 +429,75 @@ OnGUI() → DrawCurrentState → DrawEditorFields → DrawKeyActions → DrawPat
 | 恢复默认路径 | 按钮内联 | `SetConfiguredConfigPath("")` | 删除 EditorPrefs 覆盖项 |
 | 迁移旧版配置 | `MigrateLegacyConfig()` | `LoadFromFile(legacy)` → `SaveToFile(target)` → `DeleteLocalConfig(legacy)` → `ClearSessionApiKey()` | 校验旧文件合法、目标路径不同 → 确认框 → 写新文件并删旧文件 |
 
+### 6.6 流式发送（W3-01 起的主链路）
+
+```
+[Window/AI 助手] 点「发送」→ Send() → _ = SendAsync(question)
+        │
+        ▼
+SendAsync(question)（AIAssistantWindow.cs）
+  1. LLMConfig.Load() → 无效则输出 [配置错误] 并 return
+  2. _isSending = true；_requestCts = new CancellationTokenSource()
+     AppendOutput("> 问题\n")；Repaint()                  // 标题先落，增量紧跟其后
+  3. await client.SendChatStreamAsync(question, delta => AppendOutput(delta), token)
+        │
+        ▼
+SendChatStreamAsync(prompt, onDelta, ct)（LLMClient.cs）
+  1. prompt 空 → ArgumentException；配置无效 → ConfigError；已取消 → Cancelled
+  2. BuildRequestBody(model, prompt, 1024, stream: true) → JSON
+  3. 重试循环 attempt = 1..3（1s / 2s 退避）
+        ├─ await SendStreamOnceAsync(url, json, wrappedDelta, token)
+        │     ├─ handler = new SseDownloadHandler()；BuildRequest(..., handler)
+        │     ├─ request.timeout = 0（关闭总时长超时，改用空闲超时）
+        │     ├─ SendWebRequest()；Stopwatch 开始
+        │     ├─ while (!operation.isDone)                  // 逐帧，主线程
+        │     │     ├─ DispatchStreamEvents(handler, onDelta, content, ref deltaCount)
+        │     │     │     └─ handler.DrainEvents() → 同帧多个 Delta 合并成一次 onDelta
+        │     │     ├─ handler.ReceivedBytes 有增长 → 记录 lastActivitySeconds
+        │     │     ├─ ct 已取消 → request.Abort() → Cancelled
+        │     │     ├─ 距上次收到新字节 ≥ 30s → timedOut → Abort() → break
+        │     │     └─ await Task.Yield()
+        │     ├─ 循环后再 DispatchStreamEvents 一次（补 [DONE] / usage 所在帧）
+        │     └─ HandleStreamResponse(request, handler, content, deltaCount)
+        │           ├─ Success 且 HasError → IsApiError ? ServerError : ParseError
+        │           ├─ Success 且（IsDone 或 FinishReason 非空）→ 成功
+        │           │     有内容但未完成 → ParseError（已保留内容）
+        │           │     无内容且未完成 → NetworkError
+        │           ├─ ProtocolError → ClassifyHttpStatus + TryExtractErrorMessage → 中文提示
+        │           └─ 其他 → ClassifyNetworkError + BuildNetworkErrorMessage
+        ├─ catch OperationCanceledException → Cancelled
+        ├─ catch Exception → 记警告 → Failure(NetworkError)
+        └─ 结束判定：成功 / 不可重试 / 已是最后一次 / anyDeltaDelivered（已向界面输出过内容）
+              → return WithAttempts(attempt)；否则退避后重试
+        │
+        ▼
+  4. 回到 SendAsync（续体在主线程）
+        ├─ this == null → 窗口已关闭，return
+        ├─ 成功 → 追加「（tokens: prompt=..., completion=..., total=...）」+ 空行
+        ├─ Cancelled → 追加「[已取消] 请求已取消。」（已输出文本保留）
+        └─ 其他失败 → 追加「[请求失败] 原因（共尝试 N 次）」
+  5. finally：_requestCts 置空并 Dispose；_isSending = false；Repaint()
+```
+
+**流式相关的方法 / 类型**：
+
+| 顺序 | 方法 / 类型 | 所在脚本 | 作用 |
+|---|---|---|---|
+| 1 | `SendChatStreamAsync()` | `LLMClient` | 流式主入口：拼 `stream:true` 请求体、重试循环、包装 `onDelta` 记录是否已输出 |
+| 2 | `SendStreamOnceAsync()` | `LLMClient` | 单次流式请求：`timeout = 0`、逐帧收事件、空闲超时、取消、Abort、交给 `HandleStreamResponse` |
+| 3 | `DispatchStreamEvents()` | `LLMClient` | 取事件队列，同帧增量合并成一次 `onDelta`，同时累加 `content` 与 `deltaCount` |
+| 4 | `HandleStreamResponse()` | `LLMClient` | 按结果分流：成功 / 接口 error / 非法 JSON / 截断 / HTTP / 网络 |
+| 5 | `SseDownloadHandler` | `SseDownloadHandler` | `ReceiveData` → `SseParser.Feed` → 事件入队；`CompleteContent` → `Complete()`；`DrainEvents()` 取走 |
+| 6 | `SseParser.Feed` / `Complete` | `SseParser` | 字节缓冲按 `\n` 切行、UTF-8 整行解码、解析 `data:` 行；处理 `[DONE]`、`usage`、`error` 块 |
+| 7 | `AppendOutput(delta)` | `AIAssistantWindow` | 每个增量块直接追加到输出区并重绘 |
+
+**流式下的超时 / 重试 / 取消规则**：
+
+- **空闲超时**：只统计「多久没收到新字节」，默认 30 秒；长回答只要持续有数据就不会被切断。
+- **重试条件**：成功、不可重试错误、最后一次、**或已向界面输出过任意增量** → 不再重试，避免半截回答重复。
+- **取消**：与 §6.4 相同的主线程逐帧检查；取消时 `Abort()` 并返回 `Cancelled`，窗口保留已输出内容，再追加 `[已取消]`。
+- **截断判定**：连接正常关闭但没有 `[DONE]` 也没有 `finish_reason` → 有内容按 `ParseError` 提示且保留，无内容按 `NetworkError`。
+
 ---
 
 ## 7. 脚本说明
@@ -416,26 +506,29 @@ OnGUI() → DrawCurrentState → DrawEditorFields → DrawKeyActions → DrawPat
 
 | 脚本 | 层 | 命名空间 | 行数 | 职责 | 测试数 |
 |---|---|---|---|---|---|
-| `Assets/Editor/Core/LLMClient.cs` | Core | `UnityAiAssistant.Editor.Core` | 507 | LLM 请求、超时、重试、取消、响应解析与错误文案 | 7 + 16（间接） |
+| `Assets/Editor/Core/LLMClient.cs` | Core | `UnityAiAssistant.Editor.Core` | 778 | LLM 请求（普通 / 流式 SSE）、超时、重试、取消、响应解析与错误文案 | 8 + 16（间接） |
 | `Assets/Editor/Core/LLMConfig.cs` | Core | `UnityAiAssistant.Editor.Core` | 369 | 配置读取/保存/校验、Key 优先级、掩码、路径 | 3 + 14 |
 | `Assets/Editor/Core/LLMResult.cs` | Core | `UnityAiAssistant.Editor.Core` | 111 | 调用结果不可变对象、错误枚举、重试判定 | 覆盖于上述测试 |
-| `Assets/Editor/UI/AIAssistantWindow.cs` | UI | `UnityAiAssistant.Editor.UI` | 222 | 聊天窗口：输入、发送/取消/清空、输出区 | — |
+| `Assets/Editor/Core/SseParser.cs` | Core | `UnityAiAssistant.Editor.Core` | 323 | SSE 增量解析（字节缓冲、Delta/Done 事件、usage、错误块） | 12 |
+| `Assets/Editor/Core/SseDownloadHandler.cs` | Core | `UnityAiAssistant.Editor.Core` | 143 | `DownloadHandlerScript`：收字节 → 喂解析器 → 事件入队；保留前 4KB 原文 | 间接（经 `SseParserTests` / `LLMClient`） |
+| `Assets/Editor/UI/AIAssistantWindow.cs` | UI | `UnityAiAssistant.Editor.UI` | 245 | 聊天窗口：输入、发送/取消/清空、流式输出区 | — |
 | `Assets/Editor/UI/AIAssistantSettingsWindow.cs` | UI | `UnityAiAssistant.Editor.UI` | 368 | 设置窗口：Key 状态与来源、临时 Key、保存/删除/迁移/路径 | — |
-| `Assets/Tests/Editor/LLMClientTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 76 | 请求体拼装、响应解析、错误体提取 | 7 |
+| `Assets/Tests/Editor/LLMClientTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 86 | 请求体拼装（含 `stream:true`）、响应解析、错误体提取 | 8 |
 | `Assets/Tests/Editor/LLMConfigTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 73 | 本地配置文件读取与校验 | 3 |
 | `Assets/Tests/Editor/LLMErrorHandlingTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 181 | 状态码映射、中文提示、网络错误翻译、重试判定、构造参数 | 16 |
 | `Assets/Tests/Editor/LLMConfigSecurityTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 266 | Key 优先级、保存/删除、掩码、`baseUrl` 协议、路径偏好 | 14 |
+| `Assets/Tests/Editor/SseParserTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 226 | SSE 单块/跨块/跨行/汉字 UTF-8 跨块、`[DONE]`、usage、error 块、非法 JSON、CRLF | 12 |
 | `docs/practice/w1-05-ask.ps1` / `.sh` | 练习脚本 | — | — | W1-05 手动 curl 测试（不参与 Unity 编译） | — |
 | `docs/practice/W1-04-review-sample.cs` | 练习素材 | — | — | W1-04 审查练习用坏代码（不参与编译） | — |
 
-> 行数为 2026-12-22 统计；脚本改动后可在更新本文档时顺手更新数字（或删掉行数列，避免过期）。
+> 行数为 2026-12-25 统计；脚本改动后可在更新本文档时顺手更新数字（或删掉行数列，避免过期）。
 
 ### 7.2 `LLMClient.cs`（核心请求客户端）
 
 - **位置 / 命名空间**：`Assets/Editor/Core/LLMClient.cs`，`UnityAiAssistant.Editor.Core`
 - **类**：`public sealed class LLMClient`
-- **职责**：一条用户消息 → 一次或多次 HTTP 尝试 → 统一的 `LLMResult`。对外承诺：除 `prompt` 为空抛 `ArgumentException` 外，网络/HTTP/解析/发送异常**不向外抛**，都转为 `LLMResult`。
-- **依赖**：`UnityEngine`、`UnityEngine.Networking`、`System.Threading`、`System.Threading.Tasks`；不依赖 UI 与配置文件读写（构造时接收 `LLMConfig`）。
+- **职责**：一条用户消息 → 一次或多次 HTTP 尝试（普通 JSON 或流式 SSE）→ 统一的 `LLMResult`。对外承诺：除 `prompt` 为空抛 `ArgumentException` 外，网络/HTTP/解析/发送异常**不向外抛**，都转为 `LLMResult`。
+- **依赖**：`UnityEngine`、`UnityEngine.Networking`、`System.Threading`、`System.Threading.Tasks`、`System.Collections.Generic`、`System.Text`（`StringBuilder`）、同层 `SseDownloadHandler` / `SseParser`；不依赖 UI 与配置文件读写（构造时接收 `LLMConfig`）。
 
 **常量与构造**：
 
@@ -452,16 +545,20 @@ OnGUI() → DrawCurrentState → DrawEditorFields → DrawKeyActions → DrawPat
 
 | 方法 | 可见性 | 说明 |
 |---|---|---|
-| `SendChatAsync(string prompt, CancellationToken)` | public async | 主入口：参数/配置/预取消检查 → 拼请求体 → 打日志 → 重试循环 → 返回带 `Attempts` 的 `LLMResult` |
-| `SendOnceAsync(url, json, token)` | private async | 单次请求：`redirectLimit = 0`；`timeout = _timeoutSeconds`；逐帧 `while (!operation.isDone)` 检查取消与 Stopwatch 超时；超时/取消时在主线程 `Abort()`；否则 `HandleResponse` |
+| `SendChatAsync(string prompt, CancellationToken)` | public async | 主入口（非流式）：参数/配置/预取消检查 → 拼请求体 → 打日志 → 重试循环 → 返回带 `Attempts` 的 `LLMResult` |
+| `SendChatStreamAsync(string prompt, Action<string> onDelta, CancellationToken)` | public async | W3-01 流式主入口：`stream:true` 请求体；包装 `onDelta` 记录 `anyDeltaDelivered`；重试循环（**已输出过内容后不再重试**）；返回最终 `LLMResult`（`Content` 为完整文本） |
+| `SendStreamOnceAsync(url, json, onDelta, token)` | private async | 单次流式请求：`SseDownloadHandler` + `timeout = 0`；逐帧 `DispatchStreamEvents` → 检测新字节 → 取消 / 空闲超时 → `Abort()` / `await Task.Yield()`；最后 `HandleStreamResponse` |
+| `DispatchStreamEvents(handler, onDelta, content, ref deltaCount)` | private static | 取出队列事件；把同帧多个 `Delta` 合并成一次 `onDelta`，同时累加 `content` 与 `deltaCount` |
+| `HandleStreamResponse(request, handler, content, deltaCount)` | private | `Success`：接口 error → `ServerError`、非法 JSON → `ParseError`、完成（`IsDone` 或 `FinishReason`）→ 成功、有内容未完成 → `ParseError`、无内容未完成 → `NetworkError`；`ProtocolError` 与网络错误复用普通分类 |
+| `SendOnceAsync(url, json, token)` | private async | 单次请求（非流式）：`redirectLimit = 0`；`timeout = _timeoutSeconds`；逐帧 `while (!operation.isDone)` 检查取消与 Stopwatch 超时；超时/取消时在主线程 `Abort()`；否则 `HandleResponse` |
 | `HandleResponse(UnityWebRequest)` | private | `Success` → `ParseResponse`；`ProtocolError` → 状态码分类 + 错误体提取 + 中文提示；其余 → 网络错误分类与翻译 |
 | `ClassifyHttpStatus(long)` | internal static | 401→`AuthError`、402→`InsufficientBalance`、429→`RateLimited`、5xx→`ServerError`、其余→`HttpError` |
 | `BuildHttpErrorMessage(long, string)` | internal static | 生成中文提示并追加 `接口返回：{error.message}`；3xx 提示不要自动跟随重定向 |
 | `ContainsTimeoutKeyword(string)` | private static | 判断小写文本是否含 `timeout` / `timed out` / `time out`（分类与文案共用） |
 | `ClassifyNetworkError(string)` | internal static | 含超时关键字 → `Timeout`，否则 `NetworkError` |
 | `BuildNetworkErrorMessage(string, int)` | internal static | 按关键字翻译中文提示，末尾保留 `（原始错误：...）` |
-| `BuildRequestBody(model, prompt, maxTokens)` | internal static | `JsonUtility.ToJson` 生成 `model` / `messages` / `stream:false` / `max_tokens` |
-| `BuildRequest(url, apiKey, requestJson)` | private static | POST + 原始字节上传 + 缓冲下载 + `Content-Type` + `Authorization: Bearer` + `redirectLimit = 0` |
+| `BuildRequestBody(model, prompt, maxTokens)` / `BuildRequestBody(model, prompt, maxTokens, stream)` | internal static | `JsonUtility.ToJson` 生成 `model` / `messages` / `stream`（默认 false）/ `max_tokens` |
+| `BuildRequest(url, apiKey, requestJson, downloadHandler = null)` | private static | POST + 原始字节上传 + 下载处理器（默认 `DownloadHandlerBuffer`，流式传 `SseDownloadHandler`）+ `Content-Type` + `Authorization: Bearer` + `redirectLimit = 0` |
 | `ParseResponse(string)` | internal static | 空体/非法 JSON/缺 `choices[0].message` → `ParseError`；否则取 content 与 usage |
 | `TryExtractErrorMessage(string)` | internal static | 解析 `{"error":{"message":"..."}}`；非 JSON 返回 null |
 
@@ -477,7 +574,9 @@ OnGUI() → DrawCurrentState → DrawEditorFields → DrawKeyActions → DrawPat
 
 - 日志前缀 `[LLMClient]`；会打印请求体（不含 Key）与结果；**永远不要打印 `Authorization` 头**。
 - 新增错误类型时同步：`LLMResult.ErrorKind`、`LLMResult.IsRetryable`、`ClassifyHttpStatus` / `BuildHttpErrorMessage` 或网络分支、测试、本表格。
-- 若改为流式（第 3 周）：新的 SSE 接收/解析应保持 `LLMResult` 对外契约或明确扩展字段，取消与超时机制复用「主线程逐帧检查」。
+- 流式（W3-01）：`SendChatStreamAsync` 的 `onDelta` **只在主线程**调用（逐帧 `Task.Yield` 后分发），不要在窗口回调里做重活，直接追加文本即可。
+- 流式下 `request.timeout = 0`，超时全靠逐帧循环的「空闲超时」；改超时逻辑时同时看 `SendStreamOnceAsync` 与 `SendOnceAsync`。
+- 流式失败重试只在 `anyDeltaDelivered == false` 时发生；新增状态时保持该条件，避免半截回答重复。
 - `SendWebRequest()` 后不要用阻塞式 `while (!isDone)`，必须 `await Task.Yield()` 让出主线程。
 
 ### 7.3 `LLMConfig.cs`（配置与 Key 安全）
@@ -585,7 +684,7 @@ OnGUI() → DrawCurrentState → DrawEditorFields → DrawKeyActions → DrawPat
 | `OnDisable()` | 窗口关闭时触发 `_requestCts?.Cancel()`，避免回写已销毁窗口 |
 | `DrawHeader()` / `DrawInputArea()` / `DrawActionBar()` / `DrawOutputArea()` | 各区块绘制；操作栏含「设置…」「请求中… / 取消」「发送」「清空」 |
 | `Send()` | 防重入、取 trim 后非空问题，`_ = SendAsync(question)` |
-| `SendAsync(question)` | 读配置 → 管状态与 CTS → 等 `LLMClient.SendChatAsync` → 按成功/取消/失败追加输出 → finally 恢复状态 |
+| `SendAsync(question)` | 读配置 → 管状态与 CTS → 先写 `> 问题` → 等 `LLMClient.SendChatStreamAsync`（`delta` 回调里 `AppendOutput(delta)`）→ 按成功/取消/失败补 tokens 或状态行 → finally 恢复状态 |
 | `AppendOutput(text)` | 追加文本、滚动到底部、重绘 |
 | `Clear()` | 清空输入/输出/滚动位置并刷新 |
 
@@ -594,6 +693,7 @@ OnGUI() → DrawCurrentState → DrawEditorFields → DrawKeyActions → DrawPat
 - 发送按钮：输入为空或请求中时禁用；请求中显示「请求中…」与「取消」；请求中「清空」禁用。
 - 配置无效时只输出 `[配置错误] ...`，不进入 `_isSending`，也不创建 CTS。
 - 请求成功显示回复 + `（tokens: prompt=..., completion=..., total=...）`；取消显示 `[已取消] 请求已取消。`；失败显示 `[请求失败] ...`，仅 `Attempts > 1` 时附 `（共尝试 N 次）`。
+- 流式（W3-01）：发送后先输出 `> 问题`，随后每个增量块直接追加；已输出过内容时，结束行前补一个换行；取消或中途失败时**已输出内容保留**，再追加 `[已取消]` / `[请求失败]`。
 - 窗口在请求期间关闭：`OnDisable` 取消；`SendAsync` 恢复后先判断 `this == null` 再决定是否写 UI。
 
 **维护注意**：不要在 `OnGUI` 中直接创建/发送请求或做重计算；新增按钮时同步更新禁用条件与 `_isSending` 状态恢复路径。
@@ -632,12 +732,13 @@ OnGUI() → DrawCurrentState → DrawEditorFields → DrawKeyActions → DrawPat
 
 | 文件 | 测试数 | 覆盖内容 | 典型断言 / 注意点 |
 |---|---|---|---|
-| `LLMClientTests.cs` | 7 | `BuildRequestBody` 精确 JSON；`ParseResponse` 正常 / 非法 JSON / 缺 `choices` / 空 body；`TryExtractErrorMessage` 正常与 HTML 体 | 请求体字段顺序与 `stream:false`、`max_tokens:1024` 固定；空 body 会触发 `JsonUtility` 的 `ArgumentException`，必须归为 `ParseError` |
+| `LLMClientTests.cs` | 8 | `BuildRequestBody` 精确 JSON（`stream:false` 与 `stream:true` 两种）；`ParseResponse` 正常 / 非法 JSON / 缺 `choices` / 空 body；`TryExtractErrorMessage` 正常与 HTML 体 | 请求体字段顺序与 `stream`、`max_tokens:1024` 固定；空 body 会触发 `JsonUtility` 的 `ArgumentException`，必须归为 `ParseError` |
 | `LLMConfigTests.cs` | 3 | 缺失文件、合法文件（读取值并拼出 `/chat/completions`）、空 Key | 验证 `ValidationError` 文案含「缺少本地配置文件」等 |
 | `LLMErrorHandlingTests.cs` | 16 | 401/402/429/5xx/400/404/422 分类；各状态码提示；`error.message` 追加；3xx HTTP 与网络层 redirect 提示；网络错误关键字分类；常见网络失败翻译；保留原始错误；`IsRetryable`；构造参数默认值与非法参数；`WithAttempts` 不丢数据 | **断言了提示文案**：改 401 / 域名 / 3xx 等文案后必须同步测试；构造参数测试覆盖 `timeoutSeconds <= 0`、`maxRetries < 0`、`retryBaseDelayMilliseconds < 0` |
 | `LLMConfigSecurityTests.cs` | 14 | 仅环境变量（无文件）可用；环境变量 > 会话 > 文件；文件 Key；缺文件/空 Key 报未配置；保存后读回；保存参数校验；非 http/https 读取被拒与保存被拒；掩码不泄全 Key；会话 Key 设置/清除；配置路径偏好与恢复默认；默认路径位于项目外 | `[TearDown]` 调 `ClearSessionApiKey()`；环境变量通过 `LoadFrom` 注入，不改真实环境；保存测试用临时路径 |
+| `SseParserTests.cs` | 12 | 单个/多个 `data:` 块；首块仅 `role`；一行被切到两次 `Feed`；**UTF-8 汉字字节跨块不乱码**；CRLF 与 `event:`/`id:` 等非 data 行；`finish_reason` + `usage`；`[DONE]` 后忽略后续字节；非法 JSON → `HasError` 非 API 错误；`error` 块 → `HasError` 且 `IsApiError`；`Complete()` 补无换行尾行；空数据/超长行 | 纯字符串/字节测试，不联网；使用 `Encoding.UTF8.GetBytes` 构造，可直接从 `W3-01-sse-sample.txt` 摘片段 |
 
-**怎么跑**：Unity 菜单 `Window → General → Test Runner` → `EditMode` → `Run All`，应为 **40 passed**。根据 `AGENTS.md` 要求，改完代码、提示文案或错误信息后**全量跑一遍**。
+**怎么跑**：Unity 菜单 `Window → General → Test Runner` → `EditMode` → `Run All`，应为 **53 passed**。根据 `AGENTS.md` 要求，改完代码、提示文案或错误信息后**全量跑一遍**。
 
 **扩展测试约定**：新测试放对应文件（或按新主题新建文件并在此表加行）；不读真实 Key、不写仓库目录、不依赖网络；涉及 `internal` 成员可直接调用（同一程序集 `Assembly-CSharp-Editor`）。
 
@@ -648,6 +749,66 @@ OnGUI() → DrawCurrentState → DrawEditorFields → DrawKeyActions → DrawPat
 | `docs/practice/w1-05-ask.ps1` | W1-05 PowerShell 版手动测试脚本：显式启用 TLS 1.2、`DefaultWebProxy = null` 绕系统代理、从 `UserSettings/ai-assistant.local.json` 读 Key/baseUrl/model，POST 到 `/chat/completions`。仅作历史练习，不参与 Unity 编译；配置迁到 `%APPDATA%` 后需改路径或改用环境变量 |
 | `docs/practice/w1-05-ask.sh` | 同上，Git Bash 版，依赖 `curl / sed / grep`，不依赖 Python；同样只读旧版 `UserSettings` 路径 |
 | `docs/practice/W1-04-review-sample.cs` | W1-04 代码审查练习素材（故意含问题的示例），不参与编译、不在 `Assets/` 下；假 Key 已改为占位文字 |
+| `docs/practice/W3-01-sse-sample.txt` | W3-01 用 `curl.exe -N --noproxy "*"` 抓到的真实 SSE 原始响应（201 行 / 100 条 `data:`），只含模型回复，不含 Key |
+| `docs/practice/W3-01-sse-notes.md` | W3-01 的 SSE 结构分析（首块 `role`、末块 `finish_reason`+`usage`、`[DONE]`、响应 `model` 与请求不一致等）与实现要点 |
+
+### 7.9 `SseParser.cs`（SSE 增量解析器）
+
+- **位置 / 命名空间**：`Assets/Editor/Core/SseParser.cs`，`UnityAiAssistant.Editor.Core`
+- **类型**：`public sealed class SseParser`；同文件还有 `public enum SseEventKind { Delta, Done }`、`public sealed class SseEvent`（`Kind`、`Text`，工厂 `Delta(text)` / `Done()`）
+- **职责**：把网络任意切分的字节流，按 SSE 协议拼成「增量文本 / 结束」事件，并收集 `usage`、`finish_reason` 与错误信息。纯逻辑、不碰网络与 UI，便于 EditMode 单测。
+- **依赖**：`System`（`Array.IndexOf`、`Buffer.BlockCopy`）、`System.Text.Encoding`、`UnityEngine.JsonUtility`。
+
+**关键成员**：
+
+| 成员 | 类型 | 说明 |
+|---|---|---|
+| `IsDone` | `bool`（只读） | 是否已收到 `[DONE]`；为 true 后 `Feed` 直接返回空列表 |
+| `HasError` / `IsApiError` / `ErrorMessage` | `bool` / `bool` / `string`（只读） | 是否出错；错误来自接口 `error` 对象（true）还是本地非法 JSON（false）；错误说明 |
+| `FinishReason` | `string`（只读） | `choices[0].finish_reason`，如 `stop`、`length` |
+| `HasUsage` / `PromptTokens` / `CompletionTokens` / `TotalTokens` | `bool` / `int` ×3（只读） | 最后一块携带的 token 统计 |
+| `Feed(byte[] data, int length)` | `List<SseEvent>` | 字节追加到内部缓冲，按 `0x0A` 切行，只处理 `data:` 行；返回本次新解析事件 |
+| `Complete()` | `List<SseEvent>` | 响应流结束时调用：解析没有换行符结尾的最后一行并清空缓冲 |
+| `ProcessLine(buffer, start, length, events)` | private | 整行按 UTF-8 解码后 `Trim`；忽略空行、`:` 注释、非 `data:` 行；`[DONE]` → `Done`；否则 `JsonUtility.FromJson<StreamChunk>` |
+| 内部 DTO | `private sealed class` | `StreamChunk { choices[], usage, error }`、`StreamChoice { delta, finish_reason }`、`StreamDelta { role, content }`、`StreamUsage`、`StreamError`（字段名与接口 JSON 一致） |
+
+**调用关系**：
+- 谁调用它：`SseDownloadHandler.ReceiveData` → `Feed`；`CompleteContent` → `Complete`。
+- 它调用谁：`JsonUtility.FromJson`；不调用任何项目内类型。
+
+**维护注意**：
+- 必须**按字节缓冲、整行解码**：不能在 `Feed` 里直接 `Encoding.UTF8.GetString(data)`（汉字 3 字节被切开会出现 `�`）。
+- 收到 `[DONE]` 后同一批里剩余字节要丢弃（`lineStart = _bufferLength`），不要在下一批里继续解析。
+- 新增字段（如 `reasoning_content`）时：在 `StreamDelta` 加字段并在 `ProcessLine` 里取用，同时补测试与本表。
+
+### 7.10 `SseDownloadHandler.cs`（流式下载处理器）
+
+- **位置 / 命名空间**：`Assets/Editor/Core/SseDownloadHandler.cs`，`UnityAiAssistant.Editor.Core`
+- **类型**：`internal sealed class SseDownloadHandler : DownloadHandlerScript`
+- **职责**：作为 `UnityWebRequest.downloadHandler` 传给流式请求。`ReceiveData` 收到分块字节后：累计字节数、保存前 4KB 原文、喂给 `SseParser`、把事件放入队列；由 `LLMClient` 在主线程取走分发。
+- **依赖**：`UnityEngine.Networking.DownloadHandlerScript`、`System.Collections.Generic`、同层 `SseParser` / `SseEvent`。
+
+**关键成员**：
+
+| 成员 | 类型 | 说明 |
+|---|---|---|
+| 构造函数 | `SseDownloadHandler() : base(new byte[4096])` | 预分配接收缓冲，让 Unity 更频繁地回调 `ReceiveData`，首字更快显示 |
+| `ReceivedBytes` | `long`（只读，加锁） | 累计收到字节数；`LLMClient` 用它判断是否还有新数据到达（空闲超时） |
+| `IsDone` / `HasError` / `IsApiError` / `ErrorMessage` / `FinishReason` | 只读（加锁转发） | 转发 `SseParser` 的状态，供 `HandleStreamResponse` 判定 |
+| `PromptTokens` / `CompletionTokens` / `TotalTokens` | `int`（只读，加锁转发） | 转发 `SseParser` 的用量 |
+| `RawText` | `string`（只读，加锁） | 前 4KB 原始字节按 UTF-8 解码；HTTP 错误时给 `TryExtractErrorMessage` 用 |
+| `ReceiveData(byte[] data, int dataLength)` | `protected override bool` | `lock (_gate)` 内更新字节数、拷贝原文、`_pendingEvents.AddRange(_parser.Feed(...))`；始终返回 true |
+| `CompleteContent()` | `protected override void` | `lock (_gate)` 内 `_pendingEvents.AddRange(_parser.Complete())` |
+| `DrainEvents()` | `List<SseEvent>`（加锁） | 取走并清空待分发事件；无事件时返回空列表 |
+
+**调用关系**：
+- 谁调用它：`LLMClient.SendStreamOnceAsync` 创建并交给 `BuildRequest`；逐帧循环调用 `DrainEvents`，读取 `ReceivedBytes` 等属性。
+- 它调用谁：`SseParser.Feed` / `Complete` 与各只读属性。
+
+**维护注意**：
+- `DownloadHandlerScript` 不再把 `downloadHandler.text` 当完整响应；错误路径一律用 `RawText` 提取 `error.message`。
+- 所有跨线程共享状态（`_parser`、`_pendingEvents`、`_rawBuffer`）的读写都在 `_gate` 锁内；新增成员保持同样约定。
+- 不要在这里直接回调 UI 或 `Repaint()`：UI 更新必须发生在 `LLMClient` 的主线程分发阶段。
 
 ---
 
@@ -686,6 +847,8 @@ Authorization: Bearer <API Key>
 }
 ```
 
+> 流式请求（`SendChatStreamAsync`，W3-01）只把 `"stream"` 改为 `true`，其余字段相同。
+
 **成功响应（节选字段）**：
 
 ```json
@@ -703,6 +866,20 @@ Authorization: Bearer <API Key>
 { "error": { "message": "Authentication Fails", "type": "authentication_error", "code": "invalid_request_error" } }
 ```
 
+**流式成功响应（SSE，`stream:true`；节选自 `docs/practice/W3-01-sse-sample.txt`）**：
+
+```text
+data: {"id":"...","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}]}
+
+data: {"id":"...","choices":[{"index":0,"delta":{"content":"S"},"finish_reason":null}]}
+...（逐块 delta.content，共 100 条 data:）...
+data: {"id":"...","choices":[{"index":0,"delta":{"content":""},"finish_reason":"stop"}],"usage":{"prompt_tokens":18,"completion_tokens":97,"total_tokens":115}}
+
+data: [DONE]
+```
+
+> 注意：响应块里的 `model` 可能回显为 `deepseek-flash`（请求的是 `deepseek-chat`），代码里不要拿响应 `model` 做判断。
+
 ### 8.3 Console 日志约定
 
 | 前缀 | 示例 / 含义 | 级别 |
@@ -714,6 +891,12 @@ Authorization: Bearer <API Key>
 | `[LLMClient] 请求超时（超过 30 秒）...` / 各类错误中文提示 | 失败最终原因 | Warning |
 | `[LLMClient] 响应解析失败：...` | JSON 结构不符合预期 | Warning |
 | `[AI 助手] 发送时发生未预期异常：...` | 窗口侧兜底异常（正常不应出现） | Error |
+| `[LLMClient] POST {url}（流式）` + `请求体: {...}` | 流式请求开始（**不含 Key**） | Log |
+| `[LLMClient] 流式请求成功：prompt_tokens=...，completion_tokens=...，total_tokens=...，增量块=N，共 M 字符` | 流式完成与用量 | Log |
+| `[LLMClient] 流式请求已取消（已收到 N 个增量块，M 字符）。` | 流式取消（窗口仍保留已输出内容） | Log |
+| `[LLMClient] 第 n/3 次流式请求失败（Kind）：原因，x 秒后重试。` | 流式自动重试前（仅尚未输出内容时） | Warning |
+| `[LLMClient] 流式请求超时（超过 30 秒没有收到新内容）：...` | 流式空闲超时 | Warning |
+| `[LLMClient] 流式响应提前结束（未收到 [DONE] 或 finish_reason）：...` / `流式响应返回错误：...` | 流被截断 / 接口 error 块 / 非法 JSON | Warning |
 
 > 排查提示：看到「HTTPS 证书校验失败（Unable to complete SSL connection）」时先查系统代理（Clash Verge 7897 节点 TLS 握手失败），不是 Key 配错；用 curl 直连 `/models` 可快速区分。
 
@@ -789,6 +972,8 @@ Authorization: Bearer <API Key>
 | [`docs/weekly/week2.md`](weekly/week2.md) | 第 2 周复盘（最小闭环，40 测试） |
 | [`docs/practice/W2-05-review.md`](practice/W2-05-review.md) | W2-05 代码审查记录（13 条 → 采纳 5 / 不采纳 8） |
 | [`docs/practice/W1-05-api-test.md`](practice/W1-05-api-test.md) | W1-05 接口验证记录 |
+| [`docs/practice/W3-01-sse-notes.md`](practice/W3-01-sse-notes.md) | W3-01 SSE 原始抓包分析与实现要点 |
+| [`docs/practice/W3-01-sse-sample.txt`](practice/W3-01-sse-sample.txt) | W3-01 SSE 原始响应样例（100 条 `data:`） |
 
 ### 10.2 术语表
 
@@ -798,7 +983,8 @@ Authorization: Bearer <API Key>
 | OpenAI 兼容接口 | `POST /chat/completions`，请求/响应字段与 OpenAI Chat Completions API 对齐（DeepSeek 等均兼容） |
 | Editor-only | 只编入 `Assembly-CSharp-Editor`，只在 Unity 编辑器内运行，不进入 Player 构建 |
 | EditMode 测试 | 不需要运行场景 / 进入 Play 模式的单元测试，放在 `Assets/Tests/Editor/` |
-| SSE | Server-Sent Events，流式响应格式（`data: ...` 行），第 3 周 W3-01 将接入；当前 `stream:false` |
+| SSE | Server-Sent Events，流式响应格式（`data: ...` 行，空行分隔，`[DONE]` 结束）；W3-01 起主链路使用 `stream:true` |
+| 空闲超时 | 流式请求专用：连续 N 秒没收到任何新字节才判定超时（不是总时长），避免长回答被误杀 |
 | EditorPrefs | Unity 编辑器的本机键值存储（Windows 在注册表），本项目用它存配置路径覆盖值 |
 | 退避重试 | 失败后按递增间隔重试：本项目为 1s → 2s，最多重试 2 次 |
 | 掩码 | 只展示 Key 后 4 位（如 `****e1cf`），界面与日志永不显示完整 Key |
