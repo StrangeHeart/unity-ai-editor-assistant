@@ -12,9 +12,9 @@
 
 ```
 Assets/              Unity 资源（脚本、场景、编辑器扩展）
-  Editor/Core/        LLMClient、LLMConfig、LLMResult、SystemPrompt、ContextPacker、SseParser、SseDownloadHandler
-  Editor/UI/          AI 助手聊天窗口、设置窗口
-  Tests/Editor/       EditMode 测试（96 个）
+  Editor/Core/        LLMClient、LLMConfig、LLMResult、SystemPrompt、ContextPacker、CodeBlockParser、SseParser、SseDownloadHandler
+  Editor/UI/          AI 助手聊天窗口（含代码块渲染与一键复制）、设置窗口
+  Tests/Editor/       EditMode 测试（116 个）
   Scenes/             默认场景 SampleScene
 Packages/            包依赖清单（manifest.json）
 ProjectSettings/     Unity 工程设置
@@ -43,4 +43,4 @@ Unity Hub → Projects → Add → 选择本目录（或在 `F:\Projects\unity-a
 
 本项目对应 8 周「Unity × AI」学习计划（2026-12-16 ~ 2027-02-09），
 **第 1、2 周已完成（12-22 提前收官）**：编辑器内已跑通「提问 → 请求 → 回复 / 可读报错 / 可取消 / Key 安全存储」的最小闭环。
-**第 3 周进行中**：W3-01 已接入 SSE 流式输出（回复逐字显示），W3-02 已实现「停止」主按钮（点击后中止请求、保留已输出内容、可再次发送），W3-03 已加入 System Prompt 与固定输出结构（`## 结论` → `## 代码` → `## 注意事项`，窗口开关可做有无对比，对比记录见 `docs/practice/W3-03-system-prompt-compare.md`），W3-04 已支持上下文打包（选中 `.cs` 脚本后按 8,000 字符预算截断并拼到问题前，窗口显示字符 / token 估算与截断提示，实测记录见 `docs/practice/W3-04-context-pack-notes.md`）；96 个 EditMode 测试全绿；下一步 W3-05 输出区可读性（代码块与一键复制）。
+**第 3 周进行中**：W3-01 已接入 SSE 流式输出（回复逐字显示），W3-02 已实现「停止」主按钮（点击后中止请求、保留已输出内容、可再次发送），W3-03 已加入 System Prompt 与固定输出结构（`## 结论` → `## 代码` → `## 注意事项`，窗口开关可做有无对比，对比记录见 `docs/practice/W3-03-system-prompt-compare.md`），W3-04 已支持上下文打包（选中 `.cs` 脚本后按 8,000 字符预算截断并拼到问题前，窗口显示字符 / token 估算与截断提示，实测记录见 `docs/practice/W3-04-context-pack-notes.md`），W3-05 已支持输出区代码块渲染与一键复制（` ``` ` 代码块带 helpBox、等宽自动折行与标题栏，「复制代码」只复制正文不含围栏、按钮短暂显示「已复制 ✓」，记录见 `docs/practice/W3-05-code-block-notes.md`）；116 个 EditMode 测试全绿；下一步 W3-06 第 3 周复盘与 `AGENTS.md` 更新。

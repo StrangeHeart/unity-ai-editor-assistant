@@ -1,7 +1,7 @@
 # 项目说明与架构（从建项到当前）
 
 > 仓库：`unity-ai-editor-assistant`  
-> 最后更新：2026-12-25 ｜ 对应代码状态：`546c55f` ｜ 阶段：第 3 周进行中（W3-01 ~ W3-04 完成，共 96 个测试）  
+> 最后更新：2026-12-26 ｜ 对应代码状态：`a7e95e5` ｜ 阶段：第 3 周进行中（W3-01 ~ W3-05 完成，共 116 个测试）  
 > 维护约定：本文档只写**已经发生的事实**；每次任务收尾按 [§9 维护清单](#9-如何扩展本文档维护约定) 补充。新增/修改脚本、调用链、配置项、错误类型后必须同步本文件。
 
 ## 目录
@@ -40,16 +40,17 @@
 
 **是什么**：在 Unity Editor 中接入大模型（LLM）的编辑器工具。当前已实现「在编辑器窗口里向 DeepSeek（OpenAI 兼容接口）提问并显示回复」的最小闭环；后续向代码审查、生成 Editor 脚本、Tool Calling 驱动编辑器操作扩展。
 
-**当前能力（截至 2026-12-25，W3-04）**：
+**当前能力（截至 2026-12-26，W3-05）**：
 
 - 菜单 `Window/AI 助手` 打开聊天窗口：输入问题 → **流式**请求（SSE，`stream:true`）→ 回复逐块追加显示 → 结束显示 token 用量；非流式 `SendChatAsync` 仍保留可用。
 - **System Prompt 与固定输出结构**（W3-03）：请求默认带 `SystemPrompt.Default`（角色「Unity 资深工具工程师」+ 回答范围 + 硬约束 + 固定三节「`## 结论` → `## 代码`（` ```csharp ` 代码块）→ `## 注意事项`」）；窗口开关可关闭做对比（默认开启并持久化）；成功后 Console 打印结构检查结果。
 - **上下文打包**（W3-04）：窗口「附上选中的 .cs 脚本」开关（默认开启并持久化）打开时，发送会读取 Project 窗口当前选中的 `.cs` 脚本，按单文件 ≤ 8,000 字符截断（优先在换行处切）后拼到 user message 前，并注明路径 / 用量 / 截断信息；窗口实时显示路径、字符与 token 估算及截断警告；选不中 / 非 `.cs` 时给出原因且不阻塞发送；成功后 Console 对照输出「估算 tokens」与服务端 `usage.prompt_tokens`。
+- **代码块渲染与一键复制**（W3-05）：输出区按 ` ``` ` 围栏把回复分成普通文本与代码块；代码块带 helpBox 背景、标题栏（如 `C# 代码块 #1 · 7 行 · 128 字符`，未闭合追加 ` · 未闭合`）与「复制代码」按钮，正文用系统等宽字体（Consolas / Menlo 等）自动折行显示；复制只写代码正文（不含围栏与语言标记），按钮短暂显示「已复制 ✓」并打印 Console 日志；流式输出中未闭合的代码块同样实时显示与复制。
 - 失败可读：超时 / 网络 / 401 / 402 / 429 / 5xx / 解析失败 / 未配置 / 取消，分类给出中文提示。
 - 自动重试：对临时性错误按 1s、2s 退避重试，最多重试 2 次（共 3 次尝试）；流式下只在**尚未输出任何内容前**失败才重试。
 - 请求可停止：请求中主按钮变为「停止」，点击后下一帧中止 UnityWebRequest 并保留已输出内容，按钮恢复后可立即再次发送；关闭窗口自动取消。
 - API Key 安全存储：环境变量 / 设置页临时 Key（仅内存）/ 仓库外本地配置三级优先，另有旧位置回退；界面只显示掩码。
-- 96 个 EditMode 测试全绿；不进入 Player 构建（仅 Editor 程序集）。
+- 116 个 EditMode 测试全绿；不进入 Player 构建（仅 Editor 程序集）。
 
 **边界与技术栈**：
 
@@ -79,12 +80,13 @@ unity-ai-editor-assistant/
 │  │  │  ├─ LLMResult.cs            # 请求结果与错误分类
 │  │  │  ├─ SystemPrompt.cs         # System Prompt 常量（角色/范围/约束/输出格式）与结构校验
 │  │  │  ├─ ContextPacker.cs        # W3-04：选中脚本读取、预算截断、token 粗估、拼 user message
+│  │  │  ├─ CodeBlockParser.cs      # W3-05：按 ``` 围栏切分文本 / 代码块、语言显示名、标题与统计文案
 │  │  │  ├─ SseParser.cs            # SSE 增量解析（字节缓冲 → Delta / Done 事件，纯逻辑）
 │  │  │  └─ SseDownloadHandler.cs   # DownloadHandlerScript：收字节 → 喂解析器 → 事件入队
 │  │  └─ UI/                        # EditorWindow 面板
-│  │     ├─ AIAssistantWindow.cs           # 聊天窗口 Window/AI 助手
+│  │     ├─ AIAssistantWindow.cs           # 聊天窗口 Window/AI 助手（含代码块渲染与复制）
 │  │     └─ AIAssistantSettingsWindow.cs   # 设置窗口 Window/AI 助手设置
-│  ├─ Tests/Editor/                 # EditMode 测试（96 个）
+│  ├─ Tests/Editor/                 # EditMode 测试（116 个）
 │  │  ├─ LLMClientTests.cs          # 11 个：请求体（含 stream:true / System Prompt）/ 响应解析 / 错误体提取
 │  │  ├─ LLMConfigTests.cs          # 3 个：配置文件读取与校验
 │  │  ├─ LLMErrorHandlingTests.cs   # 16 个：状态码 / 中文提示 / 网络错误 / 重试判定
@@ -92,7 +94,8 @@ unity-ai-editor-assistant/
 │  │  ├─ SseParserTests.cs          # 12 个：分块/跨块行/UTF-8 汉字跨块/usage/[DONE]/错误块
 │  │  ├─ SystemPromptTests.cs       # 6 个：Prompt 要素 / 三节标题顺序 / 输出结构校验
 │  │  ├─ ContextPackerTests.cs      # 24 个：路径判断 / 预算截断 / token 估算 / user message 拼接
-│  │  └─ AIAssistantWindowTests.cs  # 10 个：主按钮状态机（5）+ 停止文案（2）+ 上下文日志（3）
+│  │  ├─ CodeBlockParserTests.cs    # 18 个：围栏分段 / 未闭合块 / CRLF / 语言名 / 标题 / 代码块统计
+│  │  └─ AIAssistantWindowTests.cs  # 12 个：主按钮状态机（5）+ 停止文案（2）+ 上下文日志（3）+ 复制日志（2）
 │  └─ Scenes/SampleScene.unity      # 默认场景（未使用）
 ├─ Packages/manifest.json           # 包依赖（含 cursor 集成、test-framework 1.1.33）
 ├─ ProjectSettings/                 # Unity 工程设置（按红线不随意修改）
@@ -109,7 +112,8 @@ unity-ai-editor-assistant/
 │     ├─ W3-01-sse-sample.txt       # W3-01 真实 SSE 原始抓包（curl -N，100 条 data:）
 │     ├─ W3-01-sse-notes.md         # W3-01 SSE 结构分析与实现要点
 │     ├─ W3-03-system-prompt-compare.md  # W3-03 有/无 System Prompt 对比记录
-│     └─ W3-04-context-pack-notes.md     # W3-04 上下文打包实测记录、设计要点与边界
+│     ├─ W3-04-context-pack-notes.md     # W3-04 上下文打包实测记录、设计要点与边界
+│     └─ W3-05-code-block-notes.md       # W3-05 代码块解析与一键复制：实现要点、验收与踩坑
 ├─ AGENTS.md                        # 项目约定 v0.2（AI 协作前必读）
 ├─ README.md                        # 仓库说明与入口
 ├─ .gitignore                       # 忽略 Library/Temp/Logs/UserSettings 等
@@ -123,7 +127,7 @@ unity-ai-editor-assistant/
 ## 4. 改动时间线（从建项开始）
 
 > 日期均为**实际提交日期**（与八周计划表里的「计划周日期」不同：第 2 周提前在 12-21 ~ 12-22 完成）。  
-> 统计：建项至今共 31 次提交（第 1 周 8 次 + 第 2 周前环境准备 3 次 + 第 2 周 10 次 + 文档与口径 2 次 + W3-01 2 次 + W3-02 2 次 + W3-03 2 次 + W3-04 2 次）。
+> 统计：建项至今共 33 次提交（第 1 周 8 次 + 第 2 周前环境准备 3 次 + 第 2 周 10 次 + 文档与口径 2 次 + W3-01 2 次 + W3-02 2 次 + W3-03 2 次 + W3-04 2 次 + W3-05 2 次）。
 
 ### 4.1 总览
 
@@ -133,7 +137,7 @@ unity-ai-editor-assistant/
 | 第 2 周前环境准备 | 2026-12-19 | 3 | `com.boxqkrtm.ide.cursor`、场景同步、`.cursorignore` |
 | 第 2 周（最小闭环） | 2026-12-21 ~ 12-22 | 10 | EditorWindow、LLMClient、超时/重试、Key 安全存储与设置页、Code Review 修复、周复盘（8 次任务提交 + 2 次口径修正提交） |
 | 本文档与口径 | 2026-12-22 | 2 | 新增 `docs/ARCHITECTURE.md` 并同步入口；周复盘模板不再统计工时 |
-| 第 3 周（交互升级，进行中） | 2026-12-25 | 8 | W3-01 SSE 流式输出（`SseParser`、`SseDownloadHandler`、`SendChatStreamAsync`、逐字显示，测试 40 → 53）；W3-02 停止按钮与请求取消（主按钮「发送 / 停止 / 正在停止…」切换、停止耗时日志，测试 53 → 60）；W3-03 System Prompt 与固定输出结构（`SystemPrompt` 常量 + 请求体 system 消息 + 窗口开关与结构检查，测试 60 → 69）；W3-04 上下文打包（`ContextPacker` 读取选中脚本、8k 预算截断 + 换行回退、token 粗估、拼到 user message 前、窗口状态提示与截断警告，测试 69 → 96） |
+| 第 3 周（交互升级，进行中） | 2026-12-25 ~ 12-26 | 10 | W3-01 SSE 流式输出（`SseParser`、`SseDownloadHandler`、`SendChatStreamAsync`、逐字显示，测试 40 → 53）；W3-02 停止按钮与请求取消（主按钮「发送 / 停止 / 正在停止…」切换、停止耗时日志，测试 53 → 60）；W3-03 System Prompt 与固定输出结构（`SystemPrompt` 常量 + 请求体 system 消息 + 窗口开关与结构检查，测试 60 → 69）；W3-04 上下文打包（`ContextPacker` 读取选中脚本、8k 预算截断 + 换行回退、token 粗估、拼到 user message 前、窗口状态提示与截断警告，测试 69 → 96）；W3-05 代码块渲染与一键复制（`CodeBlockParser` 围栏分段、等宽自动折行 + helpBox + 标题栏 + 复制按钮、未闭合块可复制，测试 96 → 116） |
 
 ### 4.2 建项与第 1 周（2026-12-17 ~ 12-19）
 
@@ -194,7 +198,9 @@ unity-ai-editor-assistant/
 | `62fc334` | 12-25 16:31 | W3-03 | System Prompt 与输出格式约定：新增 `SystemPrompt.cs`（`Default` 643 字符：角色 / 回答范围 / 硬约束 / 固定三节 `## 结论` → `## 代码`（` ```csharp `）→ `## 注意事项`；标题常量 + `FindMissingSections` 结构校验）；`LLMClient.BuildRequestBody` 支持可选 `systemPrompt`（system 在 user 前，空白则与旧请求体一致），请求日志标注是否启用；窗口新增「使用 System Prompt」开关（默认开、`EditorPrefs` 持久化），成功后打印结构检查日志；新增 `SystemPromptTests` 6 个 + `LLMClientTests` 3 个（累计 69）；对比记录见 `docs/practice/W3-03-system-prompt-compare.md` | `SystemPrompt.cs`、`LLMClient.cs`、`AIAssistantWindow.cs`、`SystemPromptTests.cs`、`LLMClientTests.cs`、`docs/practice/W3-03-system-prompt-compare.md` |
 | `546c55f` | 12-25 16:56 | W3-04 | 上下文打包：新增 `ContextPacker.cs`（`TryReadSelectedScript` 从 `Selection.activeObject` 解析 `.cs` 路径并读盘；`Pack` 按 `MaxScriptChars = 8000` 截断、优先回退换行、统计原文/已用/截断字符数；`EstimateTokens` 以 2 字符 ≈ 1 token 粗估；`BuildUserMessage` 把说明 + 脚本代码块 + `【问题】` 拼成 user message；`FormatUsage` 统一用量文案）；窗口新增「附上选中的 .cs 脚本」开关（默认开、`EditorPrefs` 持久化、监听 `Selection.selectionChanged` 刷新提示），输入区下方显示路径 / 用量 / 截断警告 / 整条请求估算，输出区多一行 `[上下文]`，成功后打印 `[AI 助手] 上下文打包：…` 对照 `usage.prompt_tokens`；`SendAsync` 发送时重新读盘并把打包结果作为 `prompt` 传入现有流式链路；新增 `ContextPackerTests` 24 个 + `AIAssistantWindowTests` 3 个（累计 96）；实测记录见 `docs/practice/W3-04-context-pack-notes.md` | `ContextPacker.cs`、`AIAssistantWindow.cs`、`ContextPackerTests.cs`、`AIAssistantWindowTests.cs`、`docs/practice/W3-04-context-pack-notes.md` |
 
-**这一阶段解决了什么**：把「整段回复等完才显示」改成「逐字出现」，首字延迟从数秒降到网络首包到达即可显示；同时验证了流式特有的三个边界——UTF-8 汉字跨块不乱码、长回答按「空闲超时」而不是总时长切断、已输出内容后失败不重试。W3-02 把「取消」从附属小按钮升级为正式的主按钮切换：点击后真正 `Abort` 断开连接（服务端随之停止生成，不再消耗 token），已输出内容不回滚，Console 用「点击停止到结束耗时 X ms」给出可验收的 1 秒内结束依据，按钮随即恢复为「发送」可再次发送。W3-03 把「模型自由发挥」变成「可约束、可检测」：System Prompt 以第 1 周四要素写成常量，固定三节输出与 ` ```csharp ` 代码块约定；同一问题实测显示无 System Prompt 时三节全缺/乱序、有 System Prompt 时三节齐全且顺序正确，为 W3-05 代码块识别与一键复制提供稳定的解析依据。W3-04 让模型「看得到当前脚本」：选中 `.cs` 即把源码截断打包进 user message，窗口与 Prompt 同时标明用量和截断；实测选中 `AIAssistantWindow.cs`（原文 21,297 字符）发送前 7,955 字符（换行处截断），整条请求估算 4,007 tokens、服务端实际 `prompt_tokens=2,409`（2 字符/token 粗估偏保守约 1.66 倍），未带脚本时仅 25 tokens——把「上下文 = token 成本」变成可见的数字。
+| `a7e95e5` | 12-26 20:28 | W3-05 | 输出区代码块与一键复制：新增 `CodeBlockParser.cs`（按 ` ``` ` 围栏把回复切成普通文本 / 代码块段，行首允许缩进、行内不触发、结束围栏后带文字不算闭合、CRLF 去 `\r`、流式中未闭合块返回 `IsClosed=false`；`GetLanguageDisplayName` 把 `cs` / `c#` / `csharp` 显示为 C#；`FormatCodeBlockTitle` 生成 `C# 代码块 #1 · N 行 · M 字符[ · 未闭合]`；`DescribeCodeBlocks` 生成验收统计）；窗口 `DrawOutputArea` 改为按片段绘制，`DrawCodeBlock` 用 helpBox + 标题栏 + 「复制代码」按钮 + 等宽自动折行（`GetCodeStyle` / 系统等宽字体 + `CalcHeight` 预计算高度，不嵌套 ScrollView），`CopyCodeBlock` 写 `EditorGUIUtility.systemCopyBuffer` 并 1.5 秒显示「已复制 ✓」、打印 `FormatCopyLog`，`OnEditorUpdate` 到时恢复按钮文案；成功后打印 `[AI 助手] 输出区代码块：…`；新增 `CodeBlockParserTests` 18 个 + `AIAssistantWindowTests` 2 个（累计 116）；验收与踩坑记录见 `docs/practice/W3-05-code-block-notes.md` | `CodeBlockParser.cs`、`AIAssistantWindow.cs`、`CodeBlockParserTests.cs`、`AIAssistantWindowTests.cs`、`docs/practice/W3-05-code-block-notes.md` |
+
+**这一阶段解决了什么**：把「整段回复等完才显示」改成「逐字出现」，首字延迟从数秒降到网络首包到达即可显示；同时验证了流式特有的三个边界——UTF-8 汉字跨块不乱码、长回答按「空闲超时」而不是总时长切断、已输出内容后失败不重试。W3-02 把「取消」从附属小按钮升级为正式的主按钮切换：点击后真正 `Abort` 断开连接（服务端随之停止生成，不再消耗 token），已输出内容不回滚，Console 用「点击停止到结束耗时 X ms」给出可验收的 1 秒内结束依据，按钮随即恢复为「发送」可再次发送。W3-03 把「模型自由发挥」变成「可约束、可检测」：System Prompt 以第 1 周四要素写成常量，固定三节输出与 ` ```csharp ` 代码块约定；同一问题实测显示无 System Prompt 时三节全缺/乱序、有 System Prompt 时三节齐全且顺序正确，为 W3-05 代码块识别与一键复制提供稳定的解析依据。W3-04 让模型「看得到当前脚本」：选中 `.cs` 即把源码截断打包进 user message，窗口与 Prompt 同时标明用量和截断；实测选中 `AIAssistantWindow.cs`（原文 21,297 字符）发送前 7,955 字符（换行处截断），整条请求估算 4,007 tokens、服务端实际 `prompt_tokens=2,409`（2 字符/token 粗估偏保守约 1.66 倍），未带脚本时仅 25 tokens——把「上下文 = token 成本」变成可见的数字。W3-05 把「回复 = 一坨文本」变成「可读、可复制」：按围栏把代码块单独用等宽字体 + helpBox + 标题栏显示，每个代码块一键写入剪贴板（只写正文、不含围栏），流式中未闭合的代码块也能实时显示与复制；修复初版嵌套 `ScrollView` 滚动条样式传参错误导致的 `horizontalscrollbardownbutton` 警告，改为自动折行。
 
 ---
 
@@ -220,6 +226,8 @@ unity-ai-editor-assistant/
 │                                  System Prompt 常量 + 输出结构校验（结论 / 代码 / 注意事项）    │
 │                                  ContextPacker.cs                                              │
 │                                  选中脚本读取 / 8k 预算截断 / token 粗估 / user message 拼接    │
+│                                  CodeBlockParser.cs                                           │
+│                                  按 ``` 围栏切分文本 / 代码块、语言名、标题与统计文案（纯逻辑）  │
 └───────────────┬───────────────────────────────────────────────────────────────────────────────┘
                 │ HTTPS POST {baseUrl}/chat/completions（Bearer 放请求头，不写日志）
                 ▼
@@ -250,7 +258,8 @@ unity-ai-editor-assistant/
 | `SseDownloadHandler` | `DownloadHandlerScript` 子类：`ReceiveData` 收字节 → 喂 `SseParser` → 事件入队（加锁）；保留前 4KB 原始文本供错误提取 | 不解析业务语义、不调用 UI |
 | `SystemPrompt` | 定义 `Default`（角色 / 范围 / 硬约束 / 固定三节输出格式）、三节标题常量与 `FindMissingSections` 结构校验 | 不拼请求体、不调用 UI、不做网络请求 |
 | `ContextPacker` | 读取 Project 当前选中的 `.cs` 脚本（`Selection` / `AssetDatabase` / 磁盘），按 8,000 字符预算截断（优先换行回退）、粗估字符 / token，并把「脚本说明 + csharp 代码块 + 问题」拼成 user message | 不改 `LLMClient`、不发请求、不碰 UI、不修改源文件 |
-| `AIAssistantWindow` | 交互：输入、System Prompt 开关、附上选中脚本开关与状态提示、主按钮状态机（发送 / 停止 / 正在停止…）、取消、输出区、生命周期（关窗取消、取消选中事件订阅） | 不解析 JSON、不拼请求体、不直接读脚本文件（委托 `ContextPacker`） |
+| `CodeBlockParser` | 把输出区文本按 ` ``` ` 围栏切成普通文本 / 代码块片段（含流式未闭合块），提供语言显示名、代码块标题与验收统计文案 | 不碰 UI / 剪贴板、不做语法高亮、不改写原文 |
+| `AIAssistantWindow` | 交互：输入、System Prompt 开关、附上选中脚本开关与状态提示、主按钮状态机（发送 / 停止 / 正在停止…）、取消、输出区（文本 / 代码块等宽渲染 + 一键复制）、生命周期（关窗取消、取消选中事件与 update 订阅） | 不解析 JSON、不拼请求体、不直接读脚本文件（委托 `ContextPacker`）、不手写围栏解析（委托 `CodeBlockParser`） |
 | `AIAssistantSettingsWindow` | 交互：展示配置状态与来源、输入 Key、保存/删除/迁移/改路径 | 不直接读写文件（全部委托 `LLMConfig`） |
 | 测试 | 锁定请求体格式、解析、错误分类、提示文案、Key 优先级与磁盘行为 | 不发真实网络请求 |
 
@@ -260,7 +269,7 @@ unity-ai-editor-assistant/
 
 ### 6.1 发送一条消息：主链路
 
-> W3-01 起窗口默认走**流式**（`SendChatStreamAsync`），流程见 [§6.6](#66-流式发送w3-01-起的主链路)；本节描述的 `SendChatAsync`（非流式）仍保留可用、有测试覆盖。W3-03 起两个入口都接受可选 `systemPrompt`（窗口流式传 `SystemPrompt.Default`；非流式入口留作兼容与测试）。W3-04 的上下文打包只影响 user message 的文本内容（窗口把打包后的字符串作为 `prompt` 传入），请求体结构不变，详见 [§6.9](#69-上下文打包w3-04)。
+> W3-01 起窗口默认走**流式**（`SendChatStreamAsync`），流程见 [§6.6](#66-流式发送w3-01-起的主链路)；本节描述的 `SendChatAsync`（非流式）仍保留可用、有测试覆盖。W3-03 起两个入口都接受可选 `systemPrompt`（窗口流式传 `SystemPrompt.Default`；非流式入口留作兼容与测试）。W3-04 的上下文打包只影响 user message 的文本内容（窗口把打包后的字符串作为 `prompt` 传入），请求体结构不变，详见 [§6.9](#69-上下文打包w3-04)。W3-05 的输出区代码块渲染只改 `AppendOutput` 之后的分段与绘制，不影响请求链路，详见 [§6.10](#610-输出区代码块渲染与一键复制w3-05)。
 
 ```
 [菜单 Window/AI 助手] → AIAssistantWindow.Open() → GetWindow<AIAssistantWindow>("AI 助手")
@@ -510,6 +519,7 @@ SendChatStreamAsync(prompt, onDelta, ct, systemPrompt)（LLMClient.cs）
         ├─ 成功 → SystemPrompt.FindMissingSections 校验三节 →
         │          Debug.Log "[AI 助手] System Prompt：已启用/未启用；输出结构检查：完整 / 缺少或顺序不对：…"
         │          （W3-04 附带脚本时再 Debug.Log "[AI 助手] 上下文打包：{路径}；截断情况；整条请求估算；usage.prompt_tokens"）
+        │          （W3-05 再 Debug.Log "[AI 助手] 输出区代码块：{CodeBlockParser.DescribeCodeBlocks(result.Content)}。"）
         │          → 追加「（tokens: prompt=..., completion=..., total=...）」+ 空行
         ├─ Cancelled → 追加「[已停止] 请求已中止，已保留已输出内容（N 字符）。」（已输出文本保留）
         └─ 其他失败 → 追加「[请求失败] 原因（共尝试 N 次）」
@@ -530,6 +540,7 @@ SendChatStreamAsync(prompt, onDelta, ct, systemPrompt)（LLMClient.cs）
 | 7 | `AppendOutput(delta)` | `AIAssistantWindow` | 每个增量块直接追加到输出区并重绘 |
 | 8 | `RequestStop()` / `GetPrimaryButtonState()` | `AIAssistantWindow` | 点击停止：置位取消令牌 + 计时；主按钮状态机（发送 / 停止 / 正在停止…） |
 | 9 | `ContextPacker.TryReadSelectedScript` → `BuildUserMessage` | `ContextPacker`（W3-04） | 发送时读取选中的 `.cs` 脚本，截断并拼成最终 `prompt`（脚本正文在 `【问题】` 前） |
+| 10 | `CodeBlockParser.Parse` → `DrawCodeBlock` / `CopyCodeBlock` | `CodeBlockParser` / `AIAssistantWindow`（W3-05） | 每次 `AppendOutput` 后重新把输出区切成文本 / 代码块片段；绘制时等宽折行显示，点击「复制代码」写剪贴板（见 §6.10） |
 
 **流式下的超时 / 重试 / 取消规则**：
 
@@ -662,6 +673,71 @@ SendAsync(question)
 
 **边界**：截断只保留文件开头，超长文件后半部分方法模型看不到（回答「未见某方法」属预期）；仅支持单个选中的 `.cs` 文件，多选 / 场景对象 / 其他资源类型不自动解析；不做相关性筛选（选中什么发什么）。纯逻辑（截断、拼接、估算、日志文案）由 `ContextPackerTests` 24 个 + `AIAssistantWindowTests` 3 个测试覆盖，真实选中与读盘需在 Unity 窗口中手工验收。
 
+### 6.10 输出区代码块渲染与一键复制（W3-05）
+
+```
+AppendOutput(text)：_outputText += text → _outputSegments = CodeBlockParser.Parse(_outputText) → 滚到底部 + Repaint()
+OnEnable：同样 Parse 一次（重开窗口恢复分段）；订阅 EditorApplication.update 供复制提示回退
+Clear()：清空 _outputText / _outputSegments / _copiedCodeIndex / _copiedFlashUntil
+
+DrawOutputArea()（每帧 OnGUI）
+  ├─ _outputSegments 为空 → 「（尚无输出）」
+  └─ 按片段顺序遍历：
+       ├─ 普通文本段 → text = Content.Trim('\n')；非空则 LabelField(text, wordWrappedLabel)
+       └─ 代码块段（codeIndex 从 1 递增）→ DrawCodeBlock(codeIndex, segment)
+             │
+             ├─ helpBox VerticalScope
+             ├─ 标题行 HorizontalScope：
+             │     ├─ LabelField(CodeBlockParser.FormatCodeBlockTitle(index, block), miniBoldLabel)
+             │     │    例：`C# 代码块 #1 · 7 行 · 128 字符`；未闭合 → `… · 未闭合`
+             │     ├─ copied = _copiedCodeIndex == index && timeSinceStartup < _copiedFlashUntil
+             │     └─ 按钮「复制代码」/「已复制 ✓」（宽 88；无正文时 DisabledScope 禁用）
+             │           └─ 点击 → CopyCodeBlock(index, block)
+             ├─ 无正文 → LabelField(IsClosed ? "（空代码块）" : "（代码尚未输出）", miniLabel)
+             └─ 有正文：
+                   displayCode = Content.Replace("\t", "    ")       // 仅显示对齐
+                   availableWidth = Max(120, EditorGUIUtility.currentViewWidth - 96)
+                   codeHeight = GetCodeStyle().CalcHeight(displayCode, availableWidth) + 10
+                   LabelField(displayCode, codeStyle, GUILayout.Height(codeHeight))
+
+CopyCodeBlock(index, block)
+  ├─ Content 为空 → return
+  ├─ EditorGUIUtility.systemCopyBuffer = block.Content        // 写原始代码正文（不含 ``` 围栏与语言标记）
+  ├─ _copiedCodeIndex = index；_copiedFlashUntil = timeSinceStartup + 1.5
+  ├─ Debug.Log(FormatCopyLog(index, block))
+  └─ Repaint()
+
+OnEditorUpdate()（EditorApplication.update）
+  └─ _copiedCodeIndex >= 0 且 timeSinceStartup >= _copiedFlashUntil
+        → 清除 _copiedCodeIndex / _copiedFlashUntil 并 Repaint()（按钮文案恢复「复制代码」）
+```
+
+**解析规则（`CodeBlockParser.Parse`）**：
+
+| 规则 | 行为 |
+|---|---|
+| 起始围栏 | 行 `Trim()` 后以 ` ``` ` 开头（允许缩进）；其后剩余内容去空白作为 `Language`（如 `csharp`、`cs`、空） |
+| 结束围栏 | 代码块内整行 `Trim()` 后**恰好等于** ` ``` ` 才闭合；` ```说明 ` 这类带尾随文字的行按代码内容处理，不误切 |
+| 未闭合块 | 起始围栏后直到文本结束都没有结束围栏 → 代码段 `IsClosed = false`（流式输出中、停止 / 截断时保留已收到部分；`FormatCodeBlockTitle` 标 ` · 未闭合`） |
+| 行内反引号 | 行内出现的 ` ``` `（如说明文字「放在 ` ```csharp ` 代码块中」）不触发围栏，普通文本原样保留 |
+| 换行与 CRLF | 每行去掉末尾 `\r`；代码正文用 `\n` 连接、无末尾换行；纯文本段保留原始换行；无 `\n` 的最后一行也参与解析 |
+| 空块 | 只有起始围栏（刚输出围栏或未闭合空块）→ `Content = ""`、`LineCount = 0`；空闭合块 `IsClosed = true` |
+| 语言显示名 | `GetLanguageDisplayName`：`cs` / `c#` / `csharp` → `C#`，`json` → `JSON`，`js` → `JavaScript`，`ts` → `TypeScript`，`sh` / `bash` / `shell` → `Shell`，`hlsl` / `shader` / `cg` → `Shader`，空 → `代码`，其余原样 |
+| 统计文案 | `DescribeCodeBlocks(reply)`：`未发现代码块` / `共 N 个代码块（均已闭合）` 或 `共 N 个代码块（其中 M 个未闭合）`，后接 `，共 X 字符` |
+
+**渲染与交互要点**：
+
+- **等宽字体**：`GetCodeStyle()` 首次绘制时创建并缓存样式：`Font.CreateDynamicFontFromOSFont(new[]{ "Consolas", "Cascadia Mono", "Menlo", "Monaco", "DejaVu Sans Mono", "Courier New" }, 12)`（进程级静态缓存 `_monospaceFont`）；字号 12、`wordWrap = true`、`richText = false`（防止代码里的 `<...>` 被当富文本）、`clipping = TextClipping.Clip`、按 `EditorGUIUtility.isProSkin` 设浅 / 深文字色；取字体失败只记 Warning 并回退 `EditorStyles.label.font`，不影响复制。
+- **长行自动折行**：按可用宽度 `currentViewWidth - 96` 用 `CalcHeight` 预先算高（额外 + 10 余量），不在外层 Output ScrollView 里再嵌套 ScrollView（见下方踩坑）。
+- **空代码块**：显示 `（空代码块）` 或 `（代码尚未输出）` 并禁用复制按钮。
+- **复制反馈**：点击后按钮 1.5 秒内显示 `已复制 ✓`，由 `EditorApplication.update` 回调到期清理（只在有提示时工作，不空转重绘）；`OnDisable` 取消 `update` 订阅。
+- **清空与重开**：`Clear()` 清空分段与复制状态；`OnEnable` 重新解析已有输出，窗口关闭再打开后代码块仍按分段渲染。
+- **验收日志**：回复成功时 Console 输出 `[AI 助手] 输出区代码块：共 1 个代码块（均已闭合），共 N 字符。`；复制时输出 `[AI 助手] 已复制代码块 #1（C#，N 字符）到剪贴板。`（无语言显示 `代码`）。
+
+**踩坑（验证期修复）**：初版在 `DrawCodeBlock` 内嵌套 `EditorGUILayout.BeginScrollView` 做横向滚动，把 `GUIStyle.none` 传给横向滚动条槽位、把 `GUI.skin.horizontalScrollbar` 传给纵向槽位；长行触发滚动条时 DarkSkin 查找派生样式 `horizontalscrollbardownbutton` 失败，Layout / Repaint 每帧刷 `Unable to find style 'horizontalscrollbardownbutton' in skin 'DarkSkin' repaint`。修复为删除嵌套 ScrollView（及 `_codeScrollPositions` / `CodeBlockParser.FindLongestLine`），改用等宽自动折行；**外层已有纵向 ScrollView 时，不要在内部再嵌套自定义样式的 ScrollView**。
+
+**边界**：不做语法高亮；只识别三反引号围栏（`~~~`、嵌套围栏不支持）；长行折行显示不保留行内列对齐（复制仍为原文）；测试（`CodeBlockParserTests` 18 个 + `AIAssistantWindowTests` 复制日志 2 个）只覆盖纯逻辑，字体渲染 / 复制按钮 / 剪贴板需在 Unity 窗口手工验收（记录见 `docs/practice/W3-05-code-block-notes.md`）。
+
 ---
 
 ## 7. 脚本说明
@@ -677,7 +753,8 @@ SendAsync(question)
 | `Assets/Editor/Core/SseDownloadHandler.cs` | Core | `UnityAiAssistant.Editor.Core` | 143 | `DownloadHandlerScript`：收字节 → 喂解析器 → 事件入队；保留前 4KB 原文 | 间接（经 `SseParserTests` / `LLMClient`） |
 | `Assets/Editor/Core/SystemPrompt.cs` | Core | `UnityAiAssistant.Editor.Core` | 95 | System Prompt 常量（角色 / 范围 / 约束 / 固定三节输出）、标题常量、结构校验 | 6 |
 | `Assets/Editor/Core/ContextPacker.cs` | Core | `UnityAiAssistant.Editor.Core` | 315 | 选中 `.cs` 读取、8,000 字符预算截断（换行回退）、token 粗估、user message 拼接与用量文案 | 24 |
-| `Assets/Editor/UI/AIAssistantWindow.cs` | UI | `UnityAiAssistant.Editor.UI` | 543 | 聊天窗口：输入、System Prompt / 附上选中脚本开关与状态提示、发送/停止主按钮、流式输出区 | 10（纯逻辑） |
+| `Assets/Editor/Core/CodeBlockParser.cs` | Core | `UnityAiAssistant.Editor.Core` | 260 | 按 ` ``` ` 围栏切分文本 / 代码块、流式未闭合块、语言显示名、标题与统计文案（纯逻辑） | 18 |
+| `Assets/Editor/UI/AIAssistantWindow.cs` | UI | `UnityAiAssistant.Editor.UI` | 740 | 聊天窗口：输入、System Prompt / 附上选中脚本开关与状态提示、发送/停止主按钮、流式输出区（代码块等宽折行渲染 + 一键复制） | 12（纯逻辑） |
 | `Assets/Editor/UI/AIAssistantSettingsWindow.cs` | UI | `UnityAiAssistant.Editor.UI` | 368 | 设置窗口：Key 状态与来源、临时 Key、保存/删除/迁移/路径 | — |
 | `Assets/Tests/Editor/LLMClientTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 122 | 请求体拼装（含 `stream:true`、system 消息）、响应解析、错误体提取 | 11 |
 | `Assets/Tests/Editor/LLMConfigTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 73 | 本地配置文件读取与校验 | 3 |
@@ -685,8 +762,9 @@ SendAsync(question)
 | `Assets/Tests/Editor/LLMConfigSecurityTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 266 | Key 优先级、保存/删除、掩码、`baseUrl` 协议、路径偏好 | 14 |
 | `Assets/Tests/Editor/SseParserTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 226 | SSE 单块/跨块/跨行/汉字 UTF-8 跨块、`[DONE]`、usage、error 块、非法 JSON、CRLF | 12 |
 | `Assets/Tests/Editor/SystemPromptTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 79 | Prompt 要素、三节标题顺序、`FindMissingSections` 完整 / 缺节 / 乱序 / 空值 | 6 |
-| `Assets/Tests/Editor/AIAssistantWindowTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 117 | 主按钮状态机（5）、停止提示文案（2）、上下文打包日志 `FormatContextLog`（3） | 10 |
+| `Assets/Tests/Editor/AIAssistantWindowTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 139 | 主按钮状态机（5）、停止提示文案（2）、上下文打包日志 `FormatContextLog`（3）、复制日志 `FormatCopyLog`（2） | 12 |
 | `Assets/Tests/Editor/ContextPackerTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 199 | 路径判断、token 估算、8,000 字符截断（恰好 / 超限 / 换行回退 / 换行过早）、空值、非法参数、message 拼接与截断提示、用量文案 | 24 |
+| `Assets/Tests/Editor/CodeBlockParserTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 264 | 围栏分段、多代码块顺序、未闭合 / 空块、CRLF、缩进围栏、行内反引号、结束围栏带文字、语言显示名、标题与统计文案 | 18 |
 | `docs/practice/w1-05-ask.ps1` / `.sh` | 练习脚本 | — | — | W1-05 手动 curl 测试（不参与 Unity 编译） | — |
 | `docs/practice/W1-04-review-sample.cs` | 练习素材 | — | — | W1-04 审查练习用坏代码（不参与编译） | — |
 
@@ -853,6 +931,11 @@ SendAsync(question)
 | `_attachSelectedScript` | `bool` | W3-04：是否把选中的 `.cs` 脚本打包到问题前（默认 true；`EditorPrefs` 键 `UnityAiAssistant.AttachSelectedScript`；请求中禁用） |
 | `_selectedScript` | `ContextPacker.PackedScript` | W3-04：当前选中脚本的打包缓存（随 `Selection.selectionChanged` 刷新，只用于窗口展示；发送时重新读盘） |
 | `_selectionError` | `string` | W3-04：选不中可用脚本时的中文原因（显示在窗口黄色提示里） |
+| `_outputSegments` | `List<CodeBlockParser.OutputSegment>` | W3-05：输出区分段缓存（普通文本段 / 代码块段）；`OnEnable`、每次 `AppendOutput` 后重新 `Parse`，`Clear` 清空 |
+| `_codeStyle` | `GUIStyle` | W3-05：等宽代码样式（首次绘制时创建并缓存；字号 12、`wordWrap = true`、`richText = false`、按深浅主题设文字色） |
+| `_monospaceFont`（static） | `Font` | W3-05：进程级缓存的系统等宽字体（Consolas / Cascadia Mono / Menlo / Monaco / DejaVu Sans Mono / Courier New） |
+| `_copiedCodeIndex` | `int` | W3-05：刚点击「复制代码」的代码块编号（1 起；-1 表示无），用于按钮短暂显示「已复制 ✓」 |
+| `_copiedFlashUntil` | `double` | W3-05：「已复制 ✓」提示的截止时间（`EditorApplication.timeSinceStartup` 秒；1.5 秒） |
 
 **内部类型**（W3-02，供纯逻辑单测）：
 
@@ -866,21 +949,26 @@ SendAsync(question)
 | 方法 | 说明 |
 |---|---|
 | `Open()` | 菜单入口，打开/聚焦窗口并设最小尺寸 |
-| `OnEnable()` | 读取 `EditorPrefs` 的 `UnityAiAssistant.UseSystemPrompt`（W3-03）与 `UnityAiAssistant.AttachSelectedScript`（W3-04，默认 true）；订阅 `Selection.selectionChanged` 并调用 `RefreshSelectedScript()` |
-| `OnGUI()` | 每帧渲染：标题与说明 → 输入区（含字数、System Prompt 开关、附上选中脚本开关与状态提示）→ 操作栏 → 输出区 |
-| `OnDisable()` | 取消 `Selection.selectionChanged` 订阅；窗口关闭时触发 `_requestCts?.Cancel()`，避免回写已销毁窗口 |
+| `OnEnable()` | 读取 `EditorPrefs` 的 `UnityAiAssistant.UseSystemPrompt`（W3-03）与 `UnityAiAssistant.AttachSelectedScript`（W3-04，默认 true）；订阅 `Selection.selectionChanged` 并调用 `RefreshSelectedScript()`；W3-05 重新 `CodeBlockParser.Parse(_outputText)` 填充 `_outputSegments` 并订阅 `EditorApplication.update` |
+| `OnGUI()` | 每帧渲染：标题与说明 → 输入区（含字数、System Prompt 开关、附上选中脚本开关与状态提示）→ 操作栏 → 输出区（W3-05 按 `_outputSegments` 分段绘制） |
+| `OnDisable()` | 取消 `Selection.selectionChanged` 与 `EditorApplication.update` 订阅（W3-05 的 `OnEditorUpdate`）；窗口关闭时触发 `_requestCts?.Cancel()`，避免回写已销毁窗口 |
 | `OnSelectionChanged()` | W3-04：Project 窗口选中项变化 → `RefreshSelectedScript()` + `Repaint()` |
 | `RefreshSelectedScript()` | W3-04：调用 `ContextPacker.TryReadSelectedScript` 刷新 `_selectedScript` / `_selectionError`（只读一次用于展示，不抛异常） |
-| `DrawHeader()` / `DrawInputArea()` / `DrawActionBar()` / `DrawOutputArea()` | 各区块绘制；输入区含字数、「使用 System Prompt」开关、「附上选中的 .cs 脚本」开关（请求中禁用），开关打开时调用 `DrawContextStatus()`；操作栏为「设置…」+ 主按钮（发送 / 停止 / 正在停止…）+「清空」 |
+| `DrawHeader()` / `DrawInputArea()` / `DrawActionBar()` / `DrawOutputArea()` | 各区块绘制；输入区含字数、「使用 System Prompt」开关、「附上选中的 .cs 脚本」开关（请求中禁用），开关打开时调用 `DrawContextStatus()`；操作栏为「设置…」+ 主按钮（发送 / 停止 / 正在停止…）+「清空」；W3-05 输出区按 `_outputSegments` 分段：普通文本用 `wordWrappedLabel`（`Trim('\n')`），代码块调 `DrawCodeBlock`，空输出显示「（尚无输出）」 |
+| `DrawCodeBlock(index, block)` | W3-05：绘制一个代码块——helpBox 外层 + 标题栏（`FormatCodeBlockTitle`）+「复制代码 / 已复制 ✓」按钮（无正文禁用）+ 等宽正文（Tab 显示为 4 空格、自动折行、`CalcHeight` 预计算高度）；空块显示 `（空代码块）` / `（代码尚未输出）` |
+| `GetCodeStyle()` / `GetMonospaceFont()` | W3-05：创建 / 缓存等宽代码样式与系统等宽字体（`Font.CreateDynamicFontFromOSFont`，进程级静态缓存；失败记 Warning 回退默认字体） |
+| `CopyCodeBlock(index, block)` | W3-05：把代码正文（不含围栏与语言标记）写入 `EditorGUIUtility.systemCopyBuffer`，置 `_copiedCodeIndex` / `_copiedFlashUntil`（1.5 秒），打印 `FormatCopyLog` 并 `Repaint()` |
+| `FormatCopyLog(index, block)` | internal static：W3-05 复制验收日志 `[AI 助手] 已复制代码块 #1（C#，N 字符）到剪贴板。`（无语言显示「代码」） |
+| `OnEditorUpdate()` | W3-05：`EditorApplication.update` 回调——「已复制 ✓」提示过期后清除 `_copiedCodeIndex` / `_copiedFlashUntil` 并 `Repaint()` 一次（无提示时直接返回） |
 | `DrawContextStatus()` | W3-04：选中脚本时显示路径、`FormatUsage`、截断黄色警告（「只发送前 N 字符，剩余 M 字符不会发给模型」）与整条请求输入估算（System Prompt + 脚本 + 问题）；选不中时黄色提示原因并说明仍可直接发送 |
 | `GetPrimaryButtonState(isSending, stopRequested, hasInput)` | internal static：计算主按钮三态（见 §6.7 表） |
 | `FormatStoppedMessage(receivedChars)` | internal static：停止提示文案；有内容 → 「请求已中止，已保留已输出内容（N 字符）。」，无内容 → 「请求已中止（尚未收到回复内容）。」 |
 | `FormatContextLog(systemPrompt, script, question, contextError, promptTokens)` | internal static：W3-04 成功后的上下文验收日志；附带脚本时输出路径、是否截断及原文/已用/未发送字符数、脚本与整条请求估算 tokens、服务端 `usage.prompt_tokens`；未附带脚本时输出原因与 `prompt_tokens` |
 | `RequestStop()` | 点击「停止」：置 `_stopRequested`、启动 `_stopStopwatch`、打日志、`_requestCts?.Cancel()`、`Repaint()`；不直接碰请求对象 |
 | `Send()` | 防重入、取 trim 后非空问题，`_ = SendAsync(question)` |
-| `SendAsync(question)` | 读配置 → 快照 `systemPrompt` →（W3-04）若开关打开则重新 `TryReadSelectedScript` 并把 `prompt` 换成 `BuildUserMessage(script, question)`，失败则用原问题 → 管状态与 CTS → 先写 `> 问题` 与 `[上下文]` 行 → 等 `LLMClient.SendChatStreamAsync(prompt, delta, token, systemPrompt)` → 成功时校验结构、打印结构日志与上下文日志，再补 tokens；取消/失败补状态行 → finally 恢复状态并打印停止耗时日志 |
-| `AppendOutput(text)` | 追加文本、滚动到底部、重绘 |
-| `Clear()` | 清空输入/输出/滚动位置并刷新 |
+| `SendAsync(question)` | 读配置 → 快照 `systemPrompt` →（W3-04）若开关打开则重新 `TryReadSelectedScript` 并把 `prompt` 换成 `BuildUserMessage(script, question)`，失败则用原问题 → 管状态与 CTS → 先写 `> 问题` 与 `[上下文]` 行 → 等 `LLMClient.SendChatStreamAsync(prompt, delta, token, systemPrompt)` → 成功时校验结构、打印结构日志与上下文日志，W3-05 再打印输出区代码块统计，补 tokens；取消/失败补状态行 → finally 恢复状态并打印停止耗时日志 |
+| `AppendOutput(text)` | 追加 `text` 到 `_outputText`，W3-05 立即 `CodeBlockParser.Parse` 更新 `_outputSegments`，滚动到底部并重绘 |
+| `Clear()` | 清空输入 / 输出 / 滚动位置，W3-05 同步清空 `_outputSegments` 与复制提示状态（`_copiedCodeIndex = -1`、`_copiedFlashUntil = 0`） |
 
 **交互规则**：
 
@@ -892,8 +980,9 @@ SendAsync(question)
 - System Prompt（W3-03）：输入区开关默认勾选，切换即写 `EditorPrefs`（重开窗口保留）；请求进行中禁用；请求前快照，改开关不影响已发出的请求。成功后 Console 打印 `System Prompt：已启用/未启用；输出结构检查：完整 / 缺少或顺序不对：…`。
 - 附上选中脚本（W3-04）：输入区开关默认勾选，切换即写 `EditorPrefs`；请求中禁用。开关打开时实时显示当前选中脚本的路径 / 用量 / 截断警告 / 整条请求估算；发送时重新读盘并写入输出区 `[上下文] 已附带脚本：…` 或 `[上下文] 未附带脚本：原因`；成功后 Console 打印 `上下文打包：… usage.prompt_tokens=…`。选不中脚本不阻塞发送。
 - 窗口在请求期间关闭：`OnDisable` 取消订阅与请求；`SendAsync` 恢复后先判断 `this == null` 再决定是否写 UI。
+- 代码块（W3-05）：输出区里每个 ` ``` ` 围栏代码块显示为 helpBox 分区（标题栏 = 语言 + `#编号` + 行数 + 字符数，未闭合追加 ` · 未闭合`；右侧「复制代码」按钮）；正文等宽字体、长行自动折行（不出现横向滚动条）；复制只把**代码正文**写入剪贴板（无围栏 / 语言标记 / 截断注释），按钮 1.5 秒内显示「已复制 ✓」并打印 `已复制代码块 #…` 日志；空代码块显示占位并禁用复制。流式中未闭合代码块实时显示、可复制已收到部分；点「清空」后分段与复制状态清空。
 
-**维护注意**：不要在 `OnGUI` 中直接创建/发送请求或做重计算；读脚本只经 `ContextPacker.TryReadSelectedScript`（失败返回原因、不抛异常），不要在窗口里直接 `File.ReadAllText`；`Selection.selectionChanged` 必须在 `OnDisable` 取消订阅，避免窗口销毁后回调空引用；新增按钮时同步更新 `GetPrimaryButtonState`、禁用条件与 `finally` 状态恢复路径；改停止/取消文案时同步 `AIAssistantWindowTests`；改 System Prompt 开关文案 / 默认值时同步 `EditorPrefs` 键与 `docs/practice/W3-03-system-prompt-compare.md`；改上下文提示 / 日志文案时同步 `ContextPackerTests`、`AIAssistantWindowTests` 与 `docs/practice/W3-04-context-pack-notes.md`。
+**维护注意**：不要在 `OnGUI` 中直接创建/发送请求或做重计算；读脚本只经 `ContextPacker.TryReadSelectedScript`（失败返回原因、不抛异常），不要在窗口里直接 `File.ReadAllText`；`Selection.selectionChanged` 与 `EditorApplication.update` 必须在 `OnDisable` 取消订阅，避免窗口销毁后回调空引用；新增按钮时同步更新 `GetPrimaryButtonState`、禁用条件与 `finally` 状态恢复路径；改停止/取消文案时同步 `AIAssistantWindowTests`；改 System Prompt 开关文案 / 默认值时同步 `EditorPrefs` 键与 `docs/practice/W3-03-system-prompt-compare.md`；改上下文提示 / 日志文案时同步 `ContextPackerTests`、`AIAssistantWindowTests` 与 `docs/practice/W3-04-context-pack-notes.md`；围栏解析 / 语言名 / 标题 / 统计文案改动同步 `CodeBlockParserTests` 与 `docs/practice/W3-05-code-block-notes.md`；**外层已有 Output ScrollView 时不要在 `DrawCodeBlock` 里再嵌套自定义样式的 ScrollView**（DarkSkin 滚动条样式参数传错会每帧刷 `horizontalscrollbardownbutton` 警告）；复制用 `block.Content` 原文，不要改成折行 / Tab 替换后的 `displayCode`。
 
 ### 7.6 `AIAssistantSettingsWindow.cs`（设置窗口）
 
@@ -935,10 +1024,11 @@ SendAsync(question)
 | `LLMConfigSecurityTests.cs` | 14 | 仅环境变量（无文件）可用；环境变量 > 会话 > 文件；文件 Key；缺文件/空 Key 报未配置；保存后读回；保存参数校验；非 http/https 读取被拒与保存被拒；掩码不泄全 Key；会话 Key 设置/清除；配置路径偏好与恢复默认；默认路径位于项目外 | `[TearDown]` 调 `ClearSessionApiKey()`；环境变量通过 `LoadFrom` 注入，不改真实环境；保存测试用临时路径 |
 | `SseParserTests.cs` | 12 | 单个/多个 `data:` 块；首块仅 `role`；一行被切到两次 `Feed`；**UTF-8 汉字字节跨块不乱码**；CRLF 与 `event:`/`id:` 等非 data 行；`finish_reason` + `usage`；`[DONE]` 后忽略后续字节；非法 JSON → `HasError` 非 API 错误；`error` 块 → `HasError` 且 `IsApiError`；`Complete()` 补无换行尾行；空数据/超长行 | 纯字符串/字节测试，不联网；使用 `Encoding.UTF8.GetBytes` 构造，可直接从 `W3-01-sse-sample.txt` 摘片段 |
 | `SystemPromptTests.cs` | 6 | `Default` 含角色 / 2022.3 / 范围 / 硬约束 / 可直接编译 / 依赖 / 简体中文；三节标题顺序正确且含 ` ```csharp `；`FindMissingSections`：完整 → 空、缺「注意事项」、乱序「代码」、null / 空串 → 三节全缺 | 断言的是 Prompt 文案关键字，**改 `SystemPrompt.Default` 措辞时必须同步**（W3-03 曾因断言「可编译」而实际文案是「可直接编译」失败一次） |
-| `AIAssistantWindowTests.cs` | 10 | 主按钮状态机：空闲有/无输入、请求中、请求中且输入为空仍可停、已点停止 → 「正在停止…」禁用；停止文案：有内容报保留字数、无内容报尚未收到；`FormatContextLog`：未截断全量发送 / 已截断报未发送字符数 / 未附带脚本报原因与 `prompt_tokens` | 只测 `AIAssistantWindow` 的 `internal static` 纯逻辑（不创建窗口、不联网）；改按钮文案、停止提示或上下文日志文案后同步 |
+| `AIAssistantWindowTests.cs` | 12 | 主按钮状态机：空闲有/无输入、请求中、请求中且输入为空仍可停、已点停止 → 「正在停止…」禁用；停止文案：有内容报保留字数、无内容报尚未收到；`FormatContextLog`：未截断全量发送 / 已截断报未发送字符数 / 未附带脚本报原因与 `prompt_tokens`；`FormatCopyLog`：C# 代码块报编号 / 语言 / 字符数、无语言块显示「代码」 | 只测 `AIAssistantWindow` 的 `internal static` 纯逻辑（不创建窗口、不联网）；改按钮文案、停止提示、上下文日志或复制日志文案后同步 |
 | `ContextPackerTests.cs` | 24 | `IsCSharpScriptPath` 大小写与非法值（6 用例）；`EstimateTokens` 0/1/2/3/8000（5 用例）；`Pack`：未超限原样、恰好 8,000 不截断、超限截断并计未发送字符、按换行回退、换行过早不回退、空/null、非法参数抛异常；`BuildUserMessage`：脚本在问题前、`csharp` 代码块、截断提示（头部 + 代码块注释）、问题 trim / null；`FormatUsage` 未截断 / 截断；`EstimateInputTokens` 合计 | 纯字符串测试，不读盘不依赖 `Selection`；`Pack` 断言的换行边界示例为每行 11 字符 × 900 行（上限内回到换行 → 7,997 字符）；**改提示词文案或用量文案时同步** |
+| `CodeBlockParserTests.cs` | 18 | 空 / 纯文本；标准三节回复 → 文本 + 闭合 `csharp` 块 + 文本；代码正文不含围栏 / 语言 / `\r`；多代码块保持顺序与中间文本；未闭合块（含仅起始围栏空块）；空闭合块 0 行；无语言围栏显示「代码」；CRLF 归一；缩进围栏与大写语言 `CS`；行内反引号不触发；结束围栏带文字不闭合；`DescribeCodeBlocks`（无块 / 已闭合 / 未闭合 / 多个混合）；`GetLanguageDisplayName` 别名与回退；`FormatCodeBlockTitle`（闭合 / 未闭合 / 非法参数抛异常）；代码内 `## 结论` 字样不切出文本 | 纯字符串测试，不依赖 GUI / 剪贴板 / 网络；`Parse` 断言的 `Content` 为无末尾换行、行间 `\n`；**改围栏规则、语言名、标题或统计文案时同步** |
 
-**怎么跑**：Unity 菜单 `Window → General → Test Runner` → `EditMode` → `Run All`，应为 **96 passed**。根据 `AGENTS.md` 要求，改完代码、提示文案或错误信息后**全量跑一遍**。
+**怎么跑**：Unity 菜单 `Window → General → Test Runner` → `EditMode` → `Run All`，应为 **116 passed**。根据 `AGENTS.md` 要求，改完代码、提示文案或错误信息后**全量跑一遍**。
 
 **扩展测试约定**：新测试放对应文件（或按新主题新建文件并在此表加行）；不读真实 Key、不写仓库目录、不依赖网络；涉及 `internal` 成员可直接调用（同一程序集 `Assembly-CSharp-Editor`）。
 
@@ -953,6 +1043,7 @@ SendAsync(question)
 | `docs/practice/W3-01-sse-notes.md` | W3-01 的 SSE 结构分析（首块 `role`、末块 `finish_reason`+`usage`、`[DONE]`、响应 `model` 与请求不一致等）与实现要点 |
 | `docs/practice/W3-03-system-prompt-compare.md` | W3-03 有 / 无 System Prompt 对比记录：Prompt 四要素、请求体与日志对比、结构检查结果（未启用三节全缺 / 启用三节完整）与复现步骤 |
 | `docs/practice/W3-04-context-pack-notes.md` | W3-04 上下文打包实测记录：选中 `AIAssistantWindow.cs` 原文 21,297 → 发送 7,955 字符、估算 4,007 / 实际 `prompt_tokens=2,409`；未带脚本 25 tokens；实现要点、复现步骤与边界（截断只留开头、token 粗估偏保守等） |
+| `docs/practice/W3-05-code-block-notes.md` | W3-05 代码块解析与一键复制：验收结果、实现要点、嵌套 ScrollView 样式警告的踩坑与修复、复现步骤与边界 |
 
 ### 7.9 `SseParser.cs`（SSE 增量解析器）
 
@@ -1097,6 +1188,50 @@ SendAsync(question)
 - `TryReadSelectedScript` 不要抛异常给 UI；新增失败分支时保持「原因可读 + 不阻塞发送」。
 - 不要在 Core 里新增对 `AIAssistantWindow` 的引用（保持 Core 不依赖 UI）；截断策略升级（如按方法选段）应保持 `Pack` / `BuildUserMessage` 的纯函数签名或新增重载，避免破坏测试。
 
+### 7.13 `CodeBlockParser.cs`（输出区代码块解析）
+
+- **位置 / 命名空间**：`Assets/Editor/Core/CodeBlockParser.cs`，`UnityAiAssistant.Editor.Core`
+- **类型**：`public static class CodeBlockParser`；嵌套 `public sealed class OutputSegment`
+- **职责**：把输出区文本按 ` ``` ` 围栏切成「普通文本 / 代码块」片段（含流式未闭合块），提供语言显示名、代码块标题与验收统计文案。纯字符串逻辑，不碰 UI / 剪贴板 / 网络。
+- **依赖**：`System`、`System.Collections.Generic`、`System.Text`（无 Unity 依赖）。
+
+**常量**：
+
+| 成员 | 值 / 说明 |
+|---|---|
+| `Fence` | `"```"`：围栏标记（三个反引号） |
+
+**`OutputSegment`（片段，读写属性）**：
+
+| 属性 | 类型 | 说明 |
+|---|---|---|
+| `IsCode` | `bool` | true = 代码块；false = 围栏外普通文本 |
+| `Content` | `string` | 普通文本：原文（保留换行，去 `\r`）；代码块：代码正文（不含围栏行与语言标记，行间 `\n` 连接，无末尾换行） |
+| `Language` | `string` | 仅代码块：起始围栏后的语言标记（去空白，如 `csharp` / `cs`，空串 = 未写） |
+| `IsClosed` | `bool` | 仅代码块：是否遇到结束围栏；流式中 / 停止 / 截断时为 false；普通文本段恒为 true |
+| `LineCount` | `int` | 仅代码块：代码行数（空代码为 0） |
+
+**方法**：
+
+| 方法 | 说明 |
+|---|---|
+| `Parse(output)` | 空 / null → 空列表；逐行扫描：行 `Trim` 后以 ` ``` ` 开头 = 起始围栏（允许缩进，剩余为 `Language`）；代码块内整行 `Trim` 后恰好等于 ` ``` ` 才闭合；起始后到文本结束未闭合 → 产出 `IsClosed=false` 的代码段；每行去末尾 `\r`；最后一行无 `\n` 也参与解析；交替产出文本段 / 代码段（不出现相邻代码段） |
+| `ExtractCodeBlocks(output)` | 只取 `IsCode == true` 的片段（按出现顺序），供统计与测试使用 |
+| `GetLanguageDisplayName(language)` | 空 / 空白 → `代码`；`cs` / `c#` / `csharp` → `C#`；`js` / `javascript` → `JavaScript`；`ts` / `typescript` → `TypeScript`；`json` → `JSON`；`xml` → `XML`；`sh` / `bash` / `shell` → `Shell`；`hlsl` / `shader` / `cg` → `Shader`；其余原样返回（去空白） |
+| `FormatCodeBlockTitle(index, block)` | 标题文案：`{语言} 代码块 #{index} · {LineCount} 行 · {Content.Length} 字符`，未闭合追加 ` · 未闭合`；`block` 非代码块 / null 抛 `ArgumentException`，`index < 1` 抛 `ArgumentOutOfRangeException` |
+| `DescribeCodeBlocks(reply)` | 无块 → `未发现代码块`；否则 `共 N 个代码块（均已闭合）` / `共 N 个代码块（其中 M 个未闭合）` 后接 `，共 X 字符` |
+
+**调用关系**：
+- `AIAssistantWindow.AppendOutput` / `OnEnable` 调用 `Parse` 刷新 `_outputSegments`；`DrawOutputArea` 遍历片段，代码段调 `DrawCodeBlock`，标题用 `FormatCodeBlockTitle`、语言名用 `GetLanguageDisplayName`（经 `FormatCopyLog`）；`SendAsync` 成功后用 `DescribeCodeBlocks(result.Content)` 打印验收日志。
+- `CodeBlockParserTests` 18 个测试 + `AIAssistantWindowTests.FormatCopyLog` 2 个直接校验纯逻辑。
+
+**维护注意**：
+- 改围栏识别规则（起始 / 结束 / 未闭合 / 行内反引号 / CRLF）时同步 `CodeBlockParserTests` 与 `docs/practice/W3-05-code-block-notes.md`。
+- 改 `GetLanguageDisplayName` 映射时同步窗口标题 / 复制日志文案测试与 `DescribeCodeBlocks` 无关（后者只看数量与闭合）。
+- `OutputSegment.Content` 是「复制进剪贴板的原始内容」：不要在 `Parse` 里做 Tab 替换、折行或高亮标记（这些是窗口展示层的事，`DrawCodeBlock` 里用 `displayCode` 单独处理）。
+- 新增片段类型 / 字段时保留 `IsCode=false` 文本段的 `IsClosed=true` 约定，并检查窗口 `DrawOutputArea` 的分支与 `DescribeCodeBlocks` 统计。
+- 不要在 Core 里引用 `AIAssistantWindow` 或 `UnityEditor.GUI` 类型（保持纯逻辑可单测）。
+
 ---
 
 ## 8. 配置、外部接口与日志
@@ -1190,6 +1325,8 @@ data: [DONE]
 | `[AI 助手] System Prompt：未启用；输出结构检查：缺少或顺序不对：结论、代码、注意事项。` | W3-03 对比组（未启用 System Prompt 时常见三节全缺） | Log |
 | `[AI 助手] 上下文打包：Assets/…；已截断，原文 21,297 字符，仅发送前 7,955 字符（13,342 字符未发送）；脚本约 3,978 tokens；System Prompt 未启用；整条请求估算约 4,007 tokens（含问题 58 字符），服务端 usage.prompt_tokens=2409。` | W3-04 附带脚本成功：截断情况、脚本 / 整条请求估算与真实 `prompt_tokens` 对照 | Log |
 | `[AI 助手] 上下文打包：未附带脚本（未启用）；服务端 usage.prompt_tokens=25。` | W3-04 未附带脚本（开关关闭，或开关打开但选不中脚本时括号内为原因） | Log |
+| `[AI 助手] 输出区代码块：共 1 个代码块（均已闭合），共 58 字符。` | W3-05 回复成功：识别到的代码块数量、是否存在未闭合块、正文总字符数；无块时为 `未发现代码块。` | Log |
+| `[AI 助手] 已复制代码块 #1（C#，58 字符）到剪贴板。` | W3-05 点击「复制代码」：编号、语言显示名（无语言为「代码」）与正文字符数 | Log |
 | `[LLMClient] 第 n/3 次流式请求失败（Kind）：原因，x 秒后重试。` | 流式自动重试前（仅尚未输出内容时） | Warning |
 | `[LLMClient] 流式请求超时（超过 30 秒没有收到新内容）：...` | 流式空闲超时 | Warning |
 | `[LLMClient] 流式响应提前结束（未收到 [DONE] 或 finish_reason）：...` / `流式响应返回错误：...` | 流被截断 / 接口 error 块 / 非法 JSON | Warning |
@@ -1270,6 +1407,9 @@ data: [DONE]
 | [`docs/practice/W1-05-api-test.md`](practice/W1-05-api-test.md) | W1-05 接口验证记录 |
 | [`docs/practice/W3-01-sse-notes.md`](practice/W3-01-sse-notes.md) | W3-01 SSE 原始抓包分析与实现要点 |
 | [`docs/practice/W3-01-sse-sample.txt`](practice/W3-01-sse-sample.txt) | W3-01 SSE 原始响应样例（100 条 `data:`） |
+| [`docs/practice/W3-03-system-prompt-compare.md`](practice/W3-03-system-prompt-compare.md) | W3-03 有 / 无 System Prompt 对比记录 |
+| [`docs/practice/W3-04-context-pack-notes.md`](practice/W3-04-context-pack-notes.md) | W3-04 上下文打包实测记录、设计要点与边界 |
+| [`docs/practice/W3-05-code-block-notes.md`](practice/W3-05-code-block-notes.md) | W3-05 代码块解析与一键复制：验收、实现要点、滚动条样式警告踩坑与修复 |
 
 ### 10.2 术语表
 
