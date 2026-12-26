@@ -1,7 +1,7 @@
-# AGENTS.md — 项目约定 v0.2
+# AGENTS.md — 项目约定 v0.3
 
 > 任何 AI（Cursor / Copilot / 其他助手）在本仓库写代码前**先读本文件**。人也要照它 review。
-> 上次更新：2026-12-22（v0.2：Key 存储、网络红线、测试与已知坑）。
+> 上次更新：2026-12-26（v0.3：SSE 流式红线、已知坑补充 SSE 断行 / 空闲超时 / 上下文截断 / 嵌套 ScrollView 警告等）。
 
 ## 1. 项目是什么
 
@@ -18,7 +18,7 @@
 | 程序集 | 仅 Editor 侧（`Assets/Editor/` → `Assembly-CSharp-Editor`）；**不涉及热更**（无 HybridCLR / YooAsset），不引入第三方 DLL，除非先讨论并说明理由 |
 | 命名空间 | 根 `UnityAiAssistant`，按层：`UnityAiAssistant.Editor.Core` / `.Tools` / `.UI` |
 | AI 编码工具 | Cursor；LLM 走 **OpenAI 兼容接口**（默认 DeepSeek，`baseUrl` / `model` 可配置） |
-| 测试 | Unity Test Framework 1.1.33：EditMode 测试放 `Assets/Tests/Editor/`（编入 `Assembly-CSharp-Editor`，无需 asmdef）；**改完代码/提示文案/错误信息后全量 Run All** |
+| 测试 | Unity Test Framework 1.1.33：EditMode 测试放 `Assets/Tests/Editor/`（编入 `Assembly-CSharp-Editor`，无需 asmdef；当前 **116 个**）；**改完代码 / 提示文案 / 接口 / 常量 / 错误信息后全量 Run All** |
 
 ## 3. 目录结构
 
@@ -56,7 +56,7 @@ README.md
 3. **生成的脚本 / 文件操作不自动执行**：写文件、改场景物体、批量重命名前必须弹窗确认，并调用 `Undo.RegisterCompleteObjectUndo` 支持撤销。
 4. **不写占位代码**：不留 `TODO` / `NotImplementedException` / 假数据冒充结果；交付必须能编译。
 5. **不臆造 API**：只用 Unity 2022.3 真实存在的 API；旧 API 用新写法（`FindObjectOfType` → `FindFirstObjectByType`）。不确定就先说明假设。
-6. **不阻塞编辑器主线程**：网络请求一律异步（`HttpClient` / `UnityWebRequest` 均可，流式用 SSE 增量解析），支持 `CancellationToken`；不得在 `OnGUI` / `Update` 里发请求或每帧产生大块 GC 分配。补充（W2-05 审查后）：`baseUrl` 仅允许 `http/https`；禁止自动跟随重定向（`redirectLimit = 0`，避免 `Authorization` 头被带到其他主机）；网络 / HTTP / 解析 / 发送阶段失败统一转成 `LLMResult`，不向调用方抛异常（参数校验除外）；`UnityWebRequest.Abort()` 只能在主线程调用。
+6. **不阻塞编辑器主线程**：网络请求一律异步（`HttpClient` / `UnityWebRequest` 均可，流式用 SSE 增量解析），支持 `CancellationToken`；不得在 `OnGUI` / `Update` 里发请求或每帧产生大块 GC 分配。补充（W2-05 审查后）：`baseUrl` 仅允许 `http/https`；禁止自动跟随重定向（`redirectLimit = 0`，避免 `Authorization` 头被带到其他主机）；网络 / HTTP / 解析 / 发送阶段失败统一转成 `LLMResult`，不向调用方抛异常（参数校验除外）；`UnityWebRequest.Abort()` 只能在主线程调用。补充（W3-01/02 流式）：SSE 解析必须**按字节缓冲、遇换行整行按 UTF-8 解码**（不得按网络分块直接解码，否则汉字会乱码）；流式超时用**空闲超时**（如 30s 无新字节），不用总时长；**只在尚未输出任何内容前失败才重试**（避免半截回答重复）；取消 / 失败保留已输出内容；`DownloadHandlerScript.ReceiveData` 在非主线程回调，共享状态必须加锁。
 7. **不改 `Packages/manifest.json`、`ProjectSettings/`**，除非任务明确要求且说明影响。
 
 ## 6. 什么算完成（验收标准）
@@ -81,6 +81,12 @@ README.md
 - **Unity 日志噪音**：偶见 `Curl error 35: Cert verify failed` 与 `EditorUpdateCheck: 410`，属后台网络噪音，不影响工程与运行。
 - **改文案要全量跑测试**：测试会断言错误提示文本（W2-04 把 401 提示从旧路径改指设置页时漏改 `BuildHttpErrorMessage_401_PointsToApiKey`，W2-05 全量 Run All 才发现）。
 - **JsonUtility 限制**：只支持对象，数组 / 空 body 会抛 `ArgumentException`（要 try/catch 归为 `ParseError`）；DTO 字段名必须与接口 JSON 键一致，不遵守 `_camelCase`。
+- **SSE 跨块与 UTF-8（W3-01）**：SSE 响应可能把一行 `data: {...}` 切在两个网络分块里，甚至切在 UTF-8 汉字三字节中间。解析必须按字节缓冲、遇到 `\n` 才把整行按 UTF-8 解码（UTF-8 多字节不会出现 `0x0A`）；`data: [DONE]` 后忽略剩余字节；流关闭时 `Complete()` 要补解析没有换行结尾的最后一行。响应里的 `model` 字段可能是服务端路由值（请求 `deepseek-chat` 实测返回 `deepseek-flash`），**不要依赖响应 `model` 做判断**，以请求配置为准。
+- **流式超时、重试与取消（W3-01/02）**：流式必须用**空闲超时**（每次收到新字节重置计时，如 30s 无新字节才判超时），不能用总时长（长回答会被切断）；**仅在尚未输出任何内容前失败才重试**，否则用户会看到两段半截回答；取消 / 失败要保留已输出内容，`UnityWebRequest.Abort()` 只能在主线程（逐帧检查取消令牌后调用）；`SseDownloadHandler.ReceiveData` 在后台线程回调，事件队列和错误缓冲必须加锁。
+- **token 估算与上下文截断（W3-04）**：`ContextPacker.EstimateTokens` 按 `ceil(字符 / 2)` 粗估——对代码 / 英文实测偏保守约 1.66 倍（估算 4,007 vs 服务端 `usage.prompt_tokens=2,409`），中文则可能略低估，**只用于窗口提示，不参与截断决策**；截断按 `MaxScriptChars = 8,000` 字符预算，超限时回退到最近换行（回退不越过预算一半）；截断只保留文件开头，后半方法模型看不到属预期，必须把「只发送前 N 字符、剩余 M 字符未发送」同时写进 Prompt（给模型）与窗口黄色警告（给人）。
+- **嵌套 ScrollView 样式警告（W3-05）**：`EditorGUILayout.BeginScrollView(scroll, alwaysShowHorizontal, alwaysShowVertical, horizontalScrollbar, verticalScrollbar, background)` 参数顺序固定。W3-05 初版在代码块里嵌套横向 `ScrollView`，把横向样式传进纵向槽位且横向用 `GUIStyle.none`，长行出现时 DarkSkin 查找派生样式失败，Layout / Repaint 每帧刷 `Unable to find style 'horizontalscrollbardownbutton' in skin 'DarkSkin' repaint`。**外层已有纵向 ScrollView 时，不要在内部再嵌套自定义样式的 ScrollView**；当前代码块用等宽字体 + `wordWrap = true` + `CalcHeight` 自动折行（不做横向滚动条），复制仍用未折行的原始 `block.Content`。
+- **改文案同步测试断言（W3-03 教训）**：测试会锁定 Prompt 关键字、错误提示、日志文案（如 `SystemPromptTests`、`AIAssistantWindowTests`、`CodeBlockParserTests`）；改 Prompt / 提示 / 日志 / 常量后同步改断言并**全量** Run All，不只跑新加的测试。
+- **Unity 导入期改文件**：导入进行中反复改写脚本会偶发 `Import Error Code:(4) ... SourceAssetDB has modification time of ... while content on disk ...`，`Ctrl+R` 刷新或重启即消失，不是代码问题。
 
 ---
-_变更记录：v0.0 项目初始化草稿（2026-12-15）→ v0.1 补全环境、命名、目录边界、红线与验收（2026-12-17）→ v0.2 更新 Key 存储与三级优先级、网络红线（http/https、禁止重定向、失败转 LLMResult、Abort 主线程）、测试全量要求、新增「已知坑」（2026-12-22，W2-06）→ v0.2 补充 `docs/ARCHITECTURE.md` 目录与验收同步项（2026-12-22）。_
+_变更记录：v0.0 项目初始化草稿（2026-12-15）→ v0.1 补全环境、命名、目录边界、红线与验收（2026-12-17）→ v0.2 更新 Key 存储与三级优先级、网络红线（http/https、禁止重定向、失败转 LLMResult、Abort 主线程）、测试全量要求、新增「已知坑」（2026-12-22，W2-06）→ v0.2 补充 `docs/ARCHITECTURE.md` 目录与验收同步项（2026-12-22）。→ v0.3 补充 SSE 流式红线（按字节缓冲整行 UTF-8 解码、空闲超时、仅未输出前重试、取消保留内容、回调加锁）、已知坑新增 SSE 跨块、流式重试、token 粗估 / 上下文截断、嵌套 ScrollView 样式警告、改文案同步测试、导入期改文件（2026-12-26，W3-06）。_

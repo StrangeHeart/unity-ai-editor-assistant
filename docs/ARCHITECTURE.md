@@ -1,7 +1,7 @@
 # 项目说明与架构（从建项到当前）
 
 > 仓库：`unity-ai-editor-assistant`  
-> 最后更新：2026-12-26 ｜ 对应代码状态：`a7e95e5` ｜ 阶段：第 3 周进行中（W3-01 ~ W3-05 完成，共 116 个测试）  
+> 最后更新：2026-12-26 ｜ 对应代码状态：`a7e95e5` ｜ 阶段：第 3 周完成（W3-01 ~ W3-06，共 116 个测试）  
 > 维护约定：本文档只写**已经发生的事实**；每次任务收尾按 [§9 维护清单](#9-如何扩展本文档维护约定) 补充。新增/修改脚本、调用链、配置项、错误类型后必须同步本文件。
 
 ## 目录
@@ -40,7 +40,7 @@
 
 **是什么**：在 Unity Editor 中接入大模型（LLM）的编辑器工具。当前已实现「在编辑器窗口里向 DeepSeek（OpenAI 兼容接口）提问并显示回复」的最小闭环；后续向代码审查、生成 Editor 脚本、Tool Calling 驱动编辑器操作扩展。
 
-**当前能力（截至 2026-12-26，W3-05）**：
+**当前能力（截至 2026-12-26，W3-06 第 3 周收尾）**：
 
 - 菜单 `Window/AI 助手` 打开聊天窗口：输入问题 → **流式**请求（SSE，`stream:true`）→ 回复逐块追加显示 → 结束显示 token 用量；非流式 `SendChatAsync` 仍保留可用。
 - **System Prompt 与固定输出结构**（W3-03）：请求默认带 `SystemPrompt.Default`（角色「Unity 资深工具工程师」+ 回答范围 + 硬约束 + 固定三节「`## 结论` → `## 代码`（` ```csharp ` 代码块）→ `## 注意事项`」）；窗口开关可关闭做对比（默认开启并持久化）；成功后 Console 打印结构检查结果。
@@ -64,7 +64,7 @@
 | 测试 | Unity Test Framework 1.1.33，EditMode 测试 |
 | 依赖说明 | `com.boxqkrtm.ide.cursor`（Cursor 集成，生成 `.slnx` + SDK-style `.csproj`）；`.cursorignore` 排除 Unity 生成目录 |
 
-**红线与规范**：见仓库根目录 [`AGENTS.md`](../AGENTS.md)（当前 v0.2）。本文档不重复红线全文，只在涉及脚本时提示注意点。
+**红线与规范**：见仓库根目录 [`AGENTS.md`](../AGENTS.md)（当前 v0.3）。本文档不重复红线全文，只在涉及脚本时提示注意点。
 
 ---
 
@@ -101,7 +101,7 @@ unity-ai-editor-assistant/
 ├─ ProjectSettings/                 # Unity 工程设置（按红线不随意修改）
 ├─ docs/
 │  ├─ ARCHITECTURE.md               # 本文档：项目说明与架构
-│  ├─ weekly/                       # 周复盘：_template.md、week1.md、week2.md
+│  ├─ weekly/                       # 周复盘：_template.md、week1.md、week2.md、week3.md
 │  └─ practice/                     # 第 1~3 周练习与记录
 │     ├─ W1-04-prompts.md           # W1-04 A/B 提示词
 │     ├─ W1-04-compare.md           # W1-04 A/B 对比结论
@@ -114,7 +114,7 @@ unity-ai-editor-assistant/
 │     ├─ W3-03-system-prompt-compare.md  # W3-03 有/无 System Prompt 对比记录
 │     ├─ W3-04-context-pack-notes.md     # W3-04 上下文打包实测记录、设计要点与边界
 │     └─ W3-05-code-block-notes.md       # W3-05 代码块解析与一键复制：实现要点、验收与踩坑
-├─ AGENTS.md                        # 项目约定 v0.2（AI 协作前必读）
+├─ AGENTS.md                        # 项目约定 v0.3（AI 协作前必读）
 ├─ README.md                        # 仓库说明与入口
 ├─ .gitignore                       # 忽略 Library/Temp/Logs/UserSettings 等
 └─ .cursorignore                    # 让 Cursor 索引时跳过 Unity 生成目录与工程文件
@@ -127,7 +127,7 @@ unity-ai-editor-assistant/
 ## 4. 改动时间线（从建项开始）
 
 > 日期均为**实际提交日期**（与八周计划表里的「计划周日期」不同：第 2 周提前在 12-21 ~ 12-22 完成）。  
-> 统计：建项至今共 33 次提交（第 1 周 8 次 + 第 2 周前环境准备 3 次 + 第 2 周 10 次 + 文档与口径 2 次 + W3-01 2 次 + W3-02 2 次 + W3-03 2 次 + W3-04 2 次 + W3-05 2 次）。
+> 统计：建项至今共 34 次提交（第 1 周 8 次 + 第 2 周前环境准备 3 次 + 第 2 周 10 次 + 文档与口径 2 次 + W3-01 2 次 + W3-02 2 次 + W3-03 2 次 + W3-04 2 次 + W3-05 2 次 + W3-06 1 次）。
 
 ### 4.1 总览
 
@@ -137,7 +137,7 @@ unity-ai-editor-assistant/
 | 第 2 周前环境准备 | 2026-12-19 | 3 | `com.boxqkrtm.ide.cursor`、场景同步、`.cursorignore` |
 | 第 2 周（最小闭环） | 2026-12-21 ~ 12-22 | 10 | EditorWindow、LLMClient、超时/重试、Key 安全存储与设置页、Code Review 修复、周复盘（8 次任务提交 + 2 次口径修正提交） |
 | 本文档与口径 | 2026-12-22 | 2 | 新增 `docs/ARCHITECTURE.md` 并同步入口；周复盘模板不再统计工时 |
-| 第 3 周（交互升级，进行中） | 2026-12-25 ~ 12-26 | 10 | W3-01 SSE 流式输出（`SseParser`、`SseDownloadHandler`、`SendChatStreamAsync`、逐字显示，测试 40 → 53）；W3-02 停止按钮与请求取消（主按钮「发送 / 停止 / 正在停止…」切换、停止耗时日志，测试 53 → 60）；W3-03 System Prompt 与固定输出结构（`SystemPrompt` 常量 + 请求体 system 消息 + 窗口开关与结构检查，测试 60 → 69）；W3-04 上下文打包（`ContextPacker` 读取选中脚本、8k 预算截断 + 换行回退、token 粗估、拼到 user message 前、窗口状态提示与截断警告，测试 69 → 96）；W3-05 代码块渲染与一键复制（`CodeBlockParser` 围栏分段、等宽自动折行 + helpBox + 标题栏 + 复制按钮、未闭合块可复制，测试 96 → 116） |
+| 第 3 周（交互升级，完成） | 2026-12-25 ~ 12-26 | 11 | W3-01 SSE 流式输出（`SseParser`、`SseDownloadHandler`、`SendChatStreamAsync`、逐字显示，测试 40 → 53）；W3-02 停止按钮与请求取消（主按钮「发送 / 停止 / 正在停止…」切换、停止耗时日志，测试 53 → 60）；W3-03 System Prompt 与固定输出结构（`SystemPrompt` 常量 + 请求体 system 消息 + 窗口开关与结构检查，测试 60 → 69）；W3-04 上下文打包（`ContextPacker` 读取选中脚本、8k 预算截断 + 换行回退、token 粗估、拼到 user message 前、窗口状态提示与截断警告，测试 69 → 96）；W3-05 代码块渲染与一键复制（`CodeBlockParser` 围栏分段、等宽自动折行 + helpBox + 标题栏 + 复制按钮、未闭合块可复制，测试 96 → 116）；W3-06 第 3 周复盘 `docs/weekly/week3.md` 与 `AGENTS.md` v0.3 |
 
 ### 4.2 建项与第 1 周（2026-12-17 ~ 12-19）
 
@@ -197,7 +197,6 @@ unity-ai-editor-assistant/
 | `f20b3b7` | 12-25 16:02 | W3-02 | 停止按钮与请求取消：窗口「发送 / 停止 / 正在停止…」合并为同一主按钮（`GetPrimaryButtonState` 状态机）；点击停止 → `RequestStop()` 置位取消令牌并开始计时 → 下一帧 `LLMClient` 主线程 `Abort()` 并打印含块数/字符数/耗时的取消日志；取消后输出 `[已停止] 请求已中止，已保留已输出内容（N 字符）。`；`finally` 恢复「发送」并打印「点击停止到结束耗时 X ms」；新增 `AIAssistantWindowTests` 7 个（累计 60） | `AIAssistantWindow.cs`、`LLMClient.cs`、`AIAssistantWindowTests.cs` |
 | `62fc334` | 12-25 16:31 | W3-03 | System Prompt 与输出格式约定：新增 `SystemPrompt.cs`（`Default` 643 字符：角色 / 回答范围 / 硬约束 / 固定三节 `## 结论` → `## 代码`（` ```csharp `）→ `## 注意事项`；标题常量 + `FindMissingSections` 结构校验）；`LLMClient.BuildRequestBody` 支持可选 `systemPrompt`（system 在 user 前，空白则与旧请求体一致），请求日志标注是否启用；窗口新增「使用 System Prompt」开关（默认开、`EditorPrefs` 持久化），成功后打印结构检查日志；新增 `SystemPromptTests` 6 个 + `LLMClientTests` 3 个（累计 69）；对比记录见 `docs/practice/W3-03-system-prompt-compare.md` | `SystemPrompt.cs`、`LLMClient.cs`、`AIAssistantWindow.cs`、`SystemPromptTests.cs`、`LLMClientTests.cs`、`docs/practice/W3-03-system-prompt-compare.md` |
 | `546c55f` | 12-25 16:56 | W3-04 | 上下文打包：新增 `ContextPacker.cs`（`TryReadSelectedScript` 从 `Selection.activeObject` 解析 `.cs` 路径并读盘；`Pack` 按 `MaxScriptChars = 8000` 截断、优先回退换行、统计原文/已用/截断字符数；`EstimateTokens` 以 2 字符 ≈ 1 token 粗估；`BuildUserMessage` 把说明 + 脚本代码块 + `【问题】` 拼成 user message；`FormatUsage` 统一用量文案）；窗口新增「附上选中的 .cs 脚本」开关（默认开、`EditorPrefs` 持久化、监听 `Selection.selectionChanged` 刷新提示），输入区下方显示路径 / 用量 / 截断警告 / 整条请求估算，输出区多一行 `[上下文]`，成功后打印 `[AI 助手] 上下文打包：…` 对照 `usage.prompt_tokens`；`SendAsync` 发送时重新读盘并把打包结果作为 `prompt` 传入现有流式链路；新增 `ContextPackerTests` 24 个 + `AIAssistantWindowTests` 3 个（累计 96）；实测记录见 `docs/practice/W3-04-context-pack-notes.md` | `ContextPacker.cs`、`AIAssistantWindow.cs`、`ContextPackerTests.cs`、`AIAssistantWindowTests.cs`、`docs/practice/W3-04-context-pack-notes.md` |
-
 | `a7e95e5` | 12-26 20:28 | W3-05 | 输出区代码块与一键复制：新增 `CodeBlockParser.cs`（按 ` ``` ` 围栏把回复切成普通文本 / 代码块段，行首允许缩进、行内不触发、结束围栏后带文字不算闭合、CRLF 去 `\r`、流式中未闭合块返回 `IsClosed=false`；`GetLanguageDisplayName` 把 `cs` / `c#` / `csharp` 显示为 C#；`FormatCodeBlockTitle` 生成 `C# 代码块 #1 · N 行 · M 字符[ · 未闭合]`；`DescribeCodeBlocks` 生成验收统计）；窗口 `DrawOutputArea` 改为按片段绘制，`DrawCodeBlock` 用 helpBox + 标题栏 + 「复制代码」按钮 + 等宽自动折行（`GetCodeStyle` / 系统等宽字体 + `CalcHeight` 预计算高度，不嵌套 ScrollView），`CopyCodeBlock` 写 `EditorGUIUtility.systemCopyBuffer` 并 1.5 秒显示「已复制 ✓」、打印 `FormatCopyLog`，`OnEditorUpdate` 到时恢复按钮文案；成功后打印 `[AI 助手] 输出区代码块：…`；新增 `CodeBlockParserTests` 18 个 + `AIAssistantWindowTests` 2 个（累计 116）；验收与踩坑记录见 `docs/practice/W3-05-code-block-notes.md` | `CodeBlockParser.cs`、`AIAssistantWindow.cs`、`CodeBlockParserTests.cs`、`AIAssistantWindowTests.cs`、`docs/practice/W3-05-code-block-notes.md` |
 
 **这一阶段解决了什么**：把「整段回复等完才显示」改成「逐字出现」，首字延迟从数秒降到网络首包到达即可显示；同时验证了流式特有的三个边界——UTF-8 汉字跨块不乱码、长回答按「空闲超时」而不是总时长切断、已输出内容后失败不重试。W3-02 把「取消」从附属小按钮升级为正式的主按钮切换：点击后真正 `Abort` 断开连接（服务端随之停止生成，不再消耗 token），已输出内容不回滚，Console 用「点击停止到结束耗时 X ms」给出可验收的 1 秒内结束依据，按钮随即恢复为「发送」可再次发送。W3-03 把「模型自由发挥」变成「可约束、可检测」：System Prompt 以第 1 周四要素写成常量，固定三节输出与 ` ```csharp ` 代码块约定；同一问题实测显示无 System Prompt 时三节全缺/乱序、有 System Prompt 时三节齐全且顺序正确，为 W3-05 代码块识别与一键复制提供稳定的解析依据。W3-04 让模型「看得到当前脚本」：选中 `.cs` 即把源码截断打包进 user message，窗口与 Prompt 同时标明用量和截断；实测选中 `AIAssistantWindow.cs`（原文 21,297 字符）发送前 7,955 字符（换行处截断），整条请求估算 4,007 tokens、服务端实际 `prompt_tokens=2,409`（2 字符/token 粗估偏保守约 1.66 倍），未带脚本时仅 25 tokens——把「上下文 = token 成本」变成可见的数字。W3-05 把「回复 = 一坨文本」变成「可读、可复制」：按围栏把代码块单独用等宽字体 + helpBox + 标题栏显示，每个代码块一键写入剪贴板（只写正文、不含围栏），流式中未闭合的代码块也能实时显示与复制；修复初版嵌套 `ScrollView` 滚动条样式传参错误导致的 `horizontalscrollbardownbutton` 警告，改为自动折行。
@@ -1400,9 +1399,10 @@ data: [DONE]
 | 文档 | 内容 |
 |---|---|
 | [`README.md`](../README.md) | 仓库入口与打开方式 |
-| [`AGENTS.md`](../AGENTS.md) | 项目约定 v0.2：环境、命名、红线、验收、已知坑 |
+| [`AGENTS.md`](../AGENTS.md) | 项目约定 v0.3：环境、命名、红线、验收、已知坑 |
 | [`docs/weekly/week1.md`](weekly/week1.md) | 第 1 周复盘（工具与规范就位） |
 | [`docs/weekly/week2.md`](weekly/week2.md) | 第 2 周复盘（最小闭环，40 测试） |
+| [`docs/weekly/week3.md`](weekly/week3.md) | 第 3 周复盘（流式输出 + 上下文打包 + 代码块复制，116 测试） |
 | [`docs/practice/W2-05-review.md`](practice/W2-05-review.md) | W2-05 代码审查记录（13 条 → 采纳 5 / 不采纳 8） |
 | [`docs/practice/W1-05-api-test.md`](practice/W1-05-api-test.md) | W1-05 接口验证记录 |
 | [`docs/practice/W3-01-sse-notes.md`](practice/W3-01-sse-notes.md) | W3-01 SSE 原始抓包分析与实现要点 |
