@@ -113,5 +113,27 @@ namespace UnityAiAssistant.Editor.Tests
             StringAssert.Contains("未附带脚本（当前没有选中任何资源）", log);
             StringAssert.Contains("服务端 usage.prompt_tokens=12", log);
         }
+
+        [Test]
+        public void FormatCopyLog_CsharpBlock_ReportsIndexLanguageAndChars()
+        {
+            System.Collections.Generic.List<CodeBlockParser.OutputSegment> blocks =
+                CodeBlockParser.ExtractCodeBlocks("```csharp\npublic class A { }\n```");
+
+            string log = AIAssistantWindow.FormatCopyLog(1, blocks[0]);
+
+            Assert.AreEqual("[AI 助手] 已复制代码块 #1（C#，18 字符）到剪贴板。", log);
+        }
+
+        [Test]
+        public void FormatCopyLog_NoLanguageBlock_UsesCodeDisplayName()
+        {
+            System.Collections.Generic.List<CodeBlockParser.OutputSegment> blocks =
+                CodeBlockParser.ExtractCodeBlocks("```\nx = 1\n```");
+
+            string log = AIAssistantWindow.FormatCopyLog(2, blocks[0]);
+
+            Assert.AreEqual("[AI 助手] 已复制代码块 #2（代码，5 字符）到剪贴板。", log);
+        }
     }
 }

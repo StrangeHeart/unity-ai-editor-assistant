@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using UnityAiAssistant.Editor.Core;
@@ -19,6 +20,9 @@ namespace UnityAiAssistant.Editor.UI
     /// 窗口可关闭该开关做「有 / 无 System Prompt」对比，成功后 Console 会打印结构检查结果（`[AI 助手] System Prompt：…`）。
     /// W3-04 起可勾选「附上选中的 .cs 脚本」（默认开）：发送时读取 Project 窗口当前选中的脚本，按单文件 ≤ 8,000 字符
     /// 截断后拼到 user message 前，窗口实时显示路径 / 字符 / token 估算 / 截断提示，Console 打印实际 usage.prompt_tokens 对照。
+    /// W3-05 起输出区按 ``` 围栏把回复切成「普通文本 / 代码块」分别渲染：代码块用系统等宽字体（长行自动折行）、
+    /// 带标题栏与「复制代码」按钮，点击写入 `EditorGUIUtility.systemCopyBuffer`（不含围栏，按钮短暂显示「已复制 ✓」并打 Console 日志）；
+    /// 流式中未闭合的代码块同样实时显示与复制。
     /// </summary>
     public class AIAssistantWindow : EditorWindow
     {
@@ -72,6 +76,21 @@ namespace UnityAiAssistant.Editor.UI
         /// <summary>「点击停止 → 请求真正结束」的计时器，仅用于 Console 日志验证 1 秒内结束。</summary>
         private System.Diagnostics.Stopwatch _stopStopwatch;
 
+        /// <summary>W3-05：输出区分段缓存（普通文本段 / 代码块段），随 AppendOutput / Clear 重新解析。</summary>
+        private List<CodeBlockParser.OutputSegment> _outputSegments = new List<CodeBlockParser.OutputSegment>();
+
+        /// <summary>W3-05：等宽代码样式（首次绘制时基于系统等宽字体创建并缓存）。</summary>
+        private GUIStyle _codeStyle;
+
+        /// <summary>W3-05：进程级缓存的系统等宽字体（Consolas / Menlo 等），避免重开窗口反复创建字体资源。</summary>
+        private static Font _monospaceFont;
+
+        /// <summary>W3-05：刚点击「复制代码」的代码块编号（1 起；-1 表示无），用于按钮短暂显示「已复制 ✓」。</summary>
+        private int _copiedCodeIndex = -1;
+
+        /// <summary>W3-05：「已复制 ✓」提示的截止时间（EditorApplication.timeSinceStartup 秒）。</summary>
+        private double _copiedFlashUntil;
+
         /// <summary>菜单入口：打开或聚焦 AI 助手窗口。</summary>
         [MenuItem(MenuPath)]
         public static void Open()
@@ -99,12 +118,18 @@ namespace UnityAiAssistant.Editor.UI
             Selection.selectionChanged -= OnSelectionChanged;
             Selection.selectionChanged += OnSelectionChanged;
             RefreshSelectedScript();
+
+            // W3-05：输出片段缓存与「已复制 ✓」回退计时；update 只在复制提示未过期时做一次清理重绘。
+            _outputSegments = CodeBlockParser.Parse(_outputText);
+            EditorApplication.update -= OnEditorUpdate;
+            EditorApplication.update += OnEditorUpdate;
         }
 
         private void OnDisable()
         {
-            // 窗口关闭时取消进行中的请求，避免请求完成后回写已销毁的窗口；同时取消选中事件订阅。
+            // 窗口关闭时取消进行中的请求，避免请求完成后回写已销毁的窗口；同时取消选中事件与 update 订阅。
             Selection.selectionChanged -= OnSelectionChanged;
+            EditorApplication.update -= OnEditorUpdate;
             _requestCts?.Cancel();
         }
 
@@ -142,6 +167,7 @@ namespace UnityAiAssistant.Editor.UI
                 "请求中主按钮会变成「停止」：点击后立即中止请求并保留已输出内容，结束后可再次发送。\n" +
                 "默认使用 System Prompt（Unity 资深工具工程师 + 固定输出「结论 / 代码 / 注意事项」）；可取消勾选做「有无 System Prompt」对比，Console 会打印结构检查结果。\n" +
                 $"勾选「附上选中的 .cs 脚本」后，会把 Project 窗口选中的脚本拼到问题前（单文件最多 {ContextPacker.MaxScriptChars:N0} 字符，超出截断并在窗口与输出区提示）。\n" +
+                "回复里的 ``` 代码块会自动用等宽字体单独显示，并带「复制代码」按钮（复制内容不含围栏，流式输出中未闭合的代码块也可复制）。\n" +
                 "Key 来源（环境变量 / 临时输入 / 仓库外本地配置）见左侧「设置…」；请求体与结果打印到 Console。",
                 MessageType.Info);
             EditorGUILayout.Space(4f);
@@ -273,10 +299,174 @@ namespace UnityAiAssistant.Editor.UI
             {
                 _outputScroll = EditorGUILayout.BeginScrollView(_outputScroll, GUILayout.ExpandHeight(true));
 
-                string display = string.IsNullOrEmpty(_outputText) ? "（尚无输出）" : _outputText;
-                EditorGUILayout.LabelField(display, EditorStyles.wordWrappedLabel, GUILayout.ExpandHeight(true));
+                if (_outputSegments.Count == 0)
+                {
+                    EditorGUILayout.LabelField("（尚无输出）", EditorStyles.wordWrappedLabel);
+                }
+                else
+                {
+                    int codeIndex = 0;
+                    for (int i = 0; i < _outputSegments.Count; i++)
+                    {
+                        CodeBlockParser.OutputSegment segment = _outputSegments[i];
+                        if (segment.IsCode)
+                        {
+                            codeIndex++;
+                            DrawCodeBlock(codeIndex, segment);
+                        }
+                        else
+                        {
+                            // 围栏外的普通文本原样保留；只在显示时去掉两端空行，避免代码块上下出现大段空白。
+                            string text = segment.Content.Trim('\n');
+                            if (text.Length > 0)
+                            {
+                                EditorGUILayout.LabelField(text, EditorStyles.wordWrappedLabel);
+                            }
+                        }
+                    }
+                }
 
                 EditorGUILayout.EndScrollView();
+            }
+        }
+
+        /// <summary>
+        /// W3-05：绘制一个代码块——外层 helpBox 形成视觉分区，标题栏显示语言 / 行数 / 字符数（未闭合会标注），
+        /// 右侧「复制代码」按钮把**代码正文**（不含 ``` 围栏与语言标记）写入剪贴板。
+        /// 正文用等宽字体显示，超宽代码行在窗口内自动折行（高度由 CalcHeight 按可用宽度预先算出，不在外层 ScrollView 内
+        /// 再嵌套自定义样式的 ScrollView——编辑器 DarkSkin 下传自定义滚动条样式会报 horizontalscrollbardownbutton 找不到）。
+        /// 空代码块（刚输出起始围栏 / 空的闭合块）提示占位并禁用复制。
+        /// </summary>
+        private void DrawCodeBlock(int index, CodeBlockParser.OutputSegment block)
+        {
+            GUIStyle codeStyle = GetCodeStyle();
+            string code = block.Content ?? string.Empty;
+            bool hasCode = code.Length > 0;
+
+            using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
+            {
+                using (new EditorGUILayout.HorizontalScope())
+                {
+                    EditorGUILayout.LabelField(
+                        CodeBlockParser.FormatCodeBlockTitle(index, block),
+                        EditorStyles.miniBoldLabel,
+                        GUILayout.ExpandWidth(true));
+
+                    bool copied = _copiedCodeIndex == index && EditorApplication.timeSinceStartup < _copiedFlashUntil;
+                    using (new EditorGUI.DisabledScope(!hasCode))
+                    {
+                        if (GUILayout.Button(copied ? "已复制 ✓" : "复制代码", GUILayout.Width(88f), GUILayout.Height(20f)))
+                        {
+                            CopyCodeBlock(index, block);
+                        }
+                    }
+                }
+
+                if (!hasCode)
+                {
+                    EditorGUILayout.LabelField(block.IsClosed ? "（空代码块）" : "（代码尚未输出）", EditorStyles.miniLabel);
+                }
+                else
+                {
+                    // Tab 按 4 个空格显示（复制仍保持原文，仅展示对齐）；长行折行显示，按略窄于实际宽度估算高度避免裁掉末行。
+                    string displayCode = code.Replace("\t", "    ");
+                    float availableWidth = Mathf.Max(120f, EditorGUIUtility.currentViewWidth - 96f);
+                    float codeHeight = codeStyle.CalcHeight(new GUIContent(displayCode), availableWidth) + 10f;
+                    EditorGUILayout.LabelField(displayCode, codeStyle, GUILayout.Height(codeHeight));
+                }
+            }
+        }
+
+        /// <summary>
+        /// W3-05：创建/复用等宽代码样式。字体用系统等宽字体（Windows 优先 Consolas，macOS 优先 Menlo），
+        /// 字号 12、长行自动折行、按深浅主题设置文字颜色；拿不到系统字体时回退编辑器默认字体（仍有 helpBox + 复制按钮区分）。
+        /// </summary>
+        private GUIStyle GetCodeStyle()
+        {
+            if (_codeStyle != null)
+            {
+                return _codeStyle;
+            }
+
+            Font monospace = GetMonospaceFont();
+            _codeStyle = new GUIStyle(EditorStyles.label)
+            {
+                font = monospace != null ? monospace : EditorStyles.label.font,
+                fontSize = 12,
+                fontStyle = FontStyle.Normal,
+                wordWrap = true,
+                richText = false,
+                alignment = TextAnchor.UpperLeft,
+                padding = new RectOffset(8, 8, 4, 4),
+                margin = new RectOffset(0, 0, 2, 2),
+                clipping = TextClipping.Clip,
+            };
+            _codeStyle.normal.textColor = EditorGUIUtility.isProSkin
+                ? new Color(0.88f, 0.91f, 0.96f)
+                : new Color(0.10f, 0.12f, 0.16f);
+            return _codeStyle;
+        }
+
+        /// <summary>W3-05：优先从操作系统获取等宽字体（失败只记警告并回退，不影响复制功能）。</summary>
+        private static Font GetMonospaceFont()
+        {
+            if (_monospaceFont != null)
+            {
+                return _monospaceFont;
+            }
+
+            string[] candidates = { "Consolas", "Cascadia Mono", "Menlo", "Monaco", "DejaVu Sans Mono", "Courier New" };
+            try
+            {
+                _monospaceFont = Font.CreateDynamicFontFromOSFont(candidates, 12);
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning($"[AI 助手] 获取系统等宽字体失败，代码块将使用编辑器默认字体：{ex.Message}");
+            }
+
+            return _monospaceFont;
+        }
+
+        /// <summary>
+        /// W3-05：把代码块正文（不含围栏）写入编辑器剪贴板，按钮短暂显示「已复制 ✓」并打印 Console 验收日志。
+        /// EditorGUIUtility.systemCopyBuffer 是 Unity 编辑器提供的剪贴板接口，写入后可粘贴到脚本 / 外部编辑器。
+        /// </summary>
+        private void CopyCodeBlock(int index, CodeBlockParser.OutputSegment block)
+        {
+            string code = block.Content ?? string.Empty;
+            if (code.Length == 0)
+            {
+                return;
+            }
+
+            EditorGUIUtility.systemCopyBuffer = code;
+            _copiedCodeIndex = index;
+            _copiedFlashUntil = EditorApplication.timeSinceStartup + 1.5;
+            Debug.Log(FormatCopyLog(index, block));
+            Repaint();
+        }
+
+        /// <summary>W3-05：复制成功后的 Console 验收日志（纯逻辑，便于单测）。</summary>
+        internal static string FormatCopyLog(int index, CodeBlockParser.OutputSegment block)
+        {
+            string content = block.Content ?? string.Empty;
+            return $"[AI 助手] 已复制代码块 #{index}（{CodeBlockParser.GetLanguageDisplayName(block.Language)}，{content.Length} 字符）到剪贴板。";
+        }
+
+        /// <summary>W3-05：等「已复制 ✓」提示过期（1.5 秒）后清除状态并重绘一次，恢复按钮文案为「复制代码」。</summary>
+        private void OnEditorUpdate()
+        {
+            if (_copiedCodeIndex < 0)
+            {
+                return;
+            }
+
+            if (EditorApplication.timeSinceStartup >= _copiedFlashUntil)
+            {
+                _copiedCodeIndex = -1;
+                _copiedFlashUntil = 0;
+                Repaint();
             }
         }
 
@@ -472,6 +662,9 @@ namespace UnityAiAssistant.Editor.UI
                     // W3-04：验收依据——Console 同时给出「脚本打包统计（截断情况）」「整条请求估算」与服务端真实 usage.prompt_tokens。
                     Debug.Log(FormatContextLog(systemPrompt, script, question, contextError, result.PromptTokens));
 
+                    // W3-05：验收依据——助手回复里识别到几个代码块、是否闭合、总字符数（便于和输出区视觉对照）。
+                    Debug.Log($"[AI 助手] 输出区代码块：{CodeBlockParser.DescribeCodeBlocks(result.Content)}。");
+
                     AppendOutput(
                         $"{separator}（tokens: prompt={result.PromptTokens}, completion={result.CompletionTokens}, total={result.TotalTokens}）\n\n");
                 }
@@ -522,19 +715,23 @@ namespace UnityAiAssistant.Editor.UI
             }
         }
 
-        /// <summary>追加一条输出记录并滚动到底部。</summary>
+        /// <summary>追加一条输出记录并滚动到底部；同时按 W3-05 规则重新切分普通文本 / 代码块片段。</summary>
         private void AppendOutput(string text)
         {
             _outputText += text;
+            _outputSegments = CodeBlockParser.Parse(_outputText);
             _outputScroll.y = float.MaxValue;
             Repaint();
         }
 
-        /// <summary>清空输入与输出区域。</summary>
+        /// <summary>清空输入与输出区域（含代码块分段与复制提示状态）。</summary>
         private void Clear()
         {
             _inputText = string.Empty;
             _outputText = string.Empty;
+            _outputSegments = new List<CodeBlockParser.OutputSegment>();
+            _copiedCodeIndex = -1;
+            _copiedFlashUntil = 0;
             _outputScroll = Vector2.zero;
             GUI.FocusControl(null);
             Repaint();
