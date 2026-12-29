@@ -28,7 +28,7 @@
 | W4-06 第 4 周复盘与 AGENTS.md 更新 | ✅ 12-29 | 本篇 `docs/weekly/week4.md`（量化数据：5 轮评测 4/4、检测 100%、行号 100%、误报 0、测试 116 → 280）；`AGENTS.md` 升 **v0.4**（新增 §9 评测基线；已知坑补答案注释 / 模型输出需程序归一与排序 / 富文本尖括号 / 报告落盘与表格转义 / 评测期 500 重试 / 外部编辑器跳行）；`docs/ARCHITECTURE.md` 与 `README.md` 同步第 4 周完成状态；本次 W4-06 文档提交 |
 
 - **开工天数：1 / 7**（12-29 一天集中完成；本周计划窗口 2027-01-06 ~ 01-12，属提前开工并提前收尾）。目标 ≥ 5 天未达，原因同前几周：任务拆分小、已有前 3 周的规范与测试基础，AI 协作直接产出完整文件，一天内分 6 段把 6 项做完，没有主动分散到每天。
-- **本周提交**：12-29 共 **11 次**，均已推送 `origin/main`——W4-01 ~ W4-05 各 2 次（代码 + 文档），W4-06 1 次（文档）；`65dde44` → `ae38f3b` → W4-06 提交。
+- **本周提交**：12-29 共 **12 次**，均已推送 `origin/main`——W4-01 ~ W4-05 各 2 次（代码 + 文档），W4-06 2 次（周复盘 / AGENTS 更新 + 提交数口径修正）；`65dde44` → `ae38f3b` → `eb3d3dc` → `56ebfd6`。
 - **本周交付物**：`Assets/Editor/Core/` 新增 `ScriptReviewInput.cs`、`ReviewPrompt.cs`、`CodeReviewResult.cs`、`ReviewResultParser.cs`、`ReviewIssueLocator.cs`、`ReviewReportBuilder.cs`、`ReviewReportWriter.cs` 及 `ContextPacker.cs` 共用读取；`Assets/Editor/UI/AIAssistantWindow.cs`（审查输入区、审查请求、审查结果列表与定位、报告导出与复制）；`Assets/Tests/Editor/` 新增 `ScriptReviewInputTests.cs`、`ReviewPromptTests.cs`、`ReviewResultParserTests.cs`、`ReviewIssueLocatorTests.cs`、`ReviewReportBuilderTests.cs`、`ReviewReportWriterTests.cs` 及 `AIAssistantWindowTests.cs` 更新（共 280 个测试）；`Assets/Scripts/Test/BadExample.cs`（26 行评测素材）；`docs/practice/W4-01 ~ W4-05` 五份记录、`docs/weekly/week4.md`、`AGENTS.md` v0.4、`docs/ARCHITECTURE.md`（§6.11 ~ §6.14、§7.14 ~ §7.20）、`README.md`。
 
 ### 本周关键数字
