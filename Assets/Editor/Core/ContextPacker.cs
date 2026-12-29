@@ -254,6 +254,24 @@ namespace UnityAiAssistant.Editor.Core
         public static bool TryReadSelectedScript(out PackedScript script, out string error)
         {
             script = null;
+            if (!TryReadSelectedScriptText(out string assetPath, out string source, out error))
+            {
+                return false;
+            }
+
+            script = Pack(assetPath, source);
+            return true;
+        }
+
+        /// <summary>
+        /// 读取 Unity 当前选中项对应的 .cs 脚本**全文**（W3-04 打包与 W4-01 审查输入共用）：
+        /// 校验顺序 未选中 → 非 Asset（场景对象等）→ 文件夹 → 非 .cs → 读取磁盘文件；
+        /// 失败返回 false，error 为可直接展示给用户的中文原因，不抛异常。
+        /// </summary>
+        internal static bool TryReadSelectedScriptText(out string assetPath, out string source, out string error)
+        {
+            assetPath = null;
+            source = null;
             error = null;
 
             UnityEngine.Object selected = Selection.activeObject;
@@ -263,37 +281,37 @@ namespace UnityAiAssistant.Editor.Core
                 return false;
             }
 
-            string assetPath = AssetDatabase.GetAssetPath(selected);
-            if (string.IsNullOrEmpty(assetPath))
+            string path = AssetDatabase.GetAssetPath(selected);
+            if (string.IsNullOrEmpty(path))
             {
                 // 例如 Hierarchy 里选中的 GameObject / 组件：没有对应的 Asset 路径。
                 error = $"选中的是「{selected.name}」（{selected.GetType().Name}），不在 Project 资源目录里；请在 Project 窗口选中 .cs 文件";
                 return false;
             }
 
-            if (AssetDatabase.IsValidFolder(assetPath))
+            if (AssetDatabase.IsValidFolder(path))
             {
-                error = $"选中的是文件夹「{assetPath}」，请选中具体的 .cs 文件";
+                error = $"选中的是文件夹「{path}」，请选中具体的 .cs 文件";
                 return false;
             }
 
-            if (!IsCSharpScriptPath(assetPath))
+            if (!IsCSharpScriptPath(path))
             {
-                error = $"选中的不是 .cs 脚本：「{assetPath}」";
+                error = $"选中的不是 .cs 脚本：「{path}」";
                 return false;
             }
 
             try
             {
-                string fullPath = AssetPathToFullPath(assetPath);
-                string source = File.ReadAllText(fullPath, Encoding.UTF8);
-                script = Pack(assetPath, source);
+                string fullPath = AssetPathToFullPath(path);
+                source = File.ReadAllText(fullPath, Encoding.UTF8);
+                assetPath = path;
                 return true;
             }
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
             {
                 // 文件被占用 / 无权限等情况按可读错误返回，不影响窗口继续发送不带上下文的问题。
-                error = $"读取脚本失败「{assetPath}」：{ex.Message}";
+                error = $"读取脚本失败「{path}」：{ex.Message}";
                 return false;
             }
         }

@@ -23,6 +23,8 @@ namespace UnityAiAssistant.Editor.UI
     /// W3-05 起输出区按 ``` 围栏把回复切成「普通文本 / 代码块」分别渲染：代码块用系统等宽字体（长行自动折行）、
     /// 带标题栏与「复制代码」按钮，点击写入 `EditorGUIUtility.systemCopyBuffer`（不含围栏，按钮短暂显示「已复制 ✓」并打 Console 日志）；
     /// 流式中未闭合的代码块同样实时显示与复制。
+    /// W4-01 起新增「审查输入」区：随 Project 窗口选中自动展示当前 .cs 的文件名 / 总行数 / 字符数 / 带行号后的 token 估算，
+    /// 可通过窗口按钮或菜单 Tools/AI 助手/审查选中脚本 读取全文并生成带行号文本，同时在 Console 打印路径与行数（本步不发请求）。
     /// </summary>
     public class AIAssistantWindow : EditorWindow
     {
@@ -51,6 +53,7 @@ namespace UnityAiAssistant.Editor.UI
 
         private const string WindowTitle = "AI 助手";
         private const string MenuPath = "Window/AI 助手";
+        private const string ReviewMenuPath = "Tools/AI 助手/审查选中脚本";
         private const string UseSystemPromptPrefKey = "UnityAiAssistant.UseSystemPrompt";
         private const string AttachSelectedScriptPrefKey = "UnityAiAssistant.AttachSelectedScript";
 
@@ -72,6 +75,15 @@ namespace UnityAiAssistant.Editor.UI
 
         /// <summary>W3-04：当前选不中可用脚本时的原因（展示在窗口提示里；发送时重新检测）。</summary>
         private string _selectionError;
+
+        /// <summary>W4-01：最新准备的审查输入（选中脚本的全文 + 带行号文本 + 行数 / 字符统计）；选不中时为 null。</summary>
+        private ScriptReviewInput.ReviewInput _reviewInput;
+
+        /// <summary>W4-01：准备审查输入失败时的中文原因（未选中 / 文件夹 / 非 .cs / 读取失败）。</summary>
+        private string _reviewError;
+
+        /// <summary>W4-01：审查输入区「预览带行号文本」折叠状态（默认收起，避免每次都占用窗口高度）。</summary>
+        private bool _showReviewPreview;
 
         /// <summary>「点击停止 → 请求真正结束」的计时器，仅用于 Console 日志验证 1 秒内结束。</summary>
         private System.Diagnostics.Stopwatch _stopStopwatch;
@@ -95,15 +107,31 @@ namespace UnityAiAssistant.Editor.UI
         [MenuItem(MenuPath)]
         public static void Open()
         {
+            OpenWindow();
+        }
+
+        /// <summary>W4-01：菜单入口「Tools/AI 助手/审查选中脚本」——打开窗口并读取当前选中的 .cs，Console 打印路径与行数。</summary>
+        [MenuItem(ReviewMenuPath)]
+        public static void ReviewSelectedScriptFromMenu()
+        {
+            OpenWindow().PrepareReviewInput();
+        }
+
+        /// <summary>打开 / 聚焦 AI 助手窗口并返回实例（供菜单入口复用，避免重复写 GetWindow 参数）。</summary>
+        internal static AIAssistantWindow OpenWindow()
+        {
             AIAssistantWindow window = GetWindow<AIAssistantWindow>(WindowTitle);
-            window.minSize = new Vector2(420f, 360f);
+            // W4-01 起窗口多了「审查输入」区，最小高度相应调高，避免输出区被挤得只剩一条缝。
+            window.minSize = new Vector2(440f, 460f);
             window.Show();
+            return window;
         }
 
         private void OnGUI()
         {
             DrawHeader();
             DrawInputArea();
+            DrawReviewInputArea();
             DrawActionBar();
             DrawOutputArea();
         }
@@ -156,6 +184,46 @@ namespace UnityAiAssistant.Editor.UI
                 _selectedScript = null;
                 _selectionError = error;
             }
+
+            // W4-01：审查输入与上下文打包读的是同一个选中脚本，但审查要全文 + 带行号（不截断），所以单独刷新一份。
+            RefreshReviewInput();
+        }
+
+        /// <summary>
+        /// W4-01：刷新审查输入缓存（读取选中 .cs 全文并生成带行号文本与统计）；选不中时记录中文原因。
+        /// 不打印 Console 日志——只有点击按钮或菜单入口 <see cref="PrepareReviewInput"/> 时才验收式打印。
+        /// </summary>
+        private void RefreshReviewInput()
+        {
+            if (ScriptReviewInput.TryReadSelectedScript(out ScriptReviewInput.ReviewInput review, out string error))
+            {
+                _reviewInput = review;
+                _reviewError = null;
+            }
+            else
+            {
+                _reviewInput = null;
+                _reviewError = error;
+            }
+        }
+
+        /// <summary>
+        /// W4-01：准备审查输入（按钮 / 菜单入口）——重新读盘拿最新内容，成功打印路径 / 文件名 / 行数 / 字符数，
+        /// 失败打印中文原因（不弹阻塞对话框）。本步只准备输入并展示，不发起网络请求（W4-02 再接审查 Prompt）。
+        /// </summary>
+        private void PrepareReviewInput()
+        {
+            RefreshReviewInput();
+            if (_reviewInput != null)
+            {
+                Debug.Log(ScriptReviewInput.FormatLog(_reviewInput));
+            }
+            else
+            {
+                Debug.LogWarning($"[AI 助手] 无法准备审查输入：{_reviewError}");
+            }
+
+            Repaint();
         }
 
         private void DrawHeader()
@@ -168,6 +236,8 @@ namespace UnityAiAssistant.Editor.UI
                 "默认使用 System Prompt（Unity 资深工具工程师 + 固定输出「结论 / 代码 / 注意事项」）；可取消勾选做「有无 System Prompt」对比，Console 会打印结构检查结果。\n" +
                 $"勾选「附上选中的 .cs 脚本」后，会把 Project 窗口选中的脚本拼到问题前（单文件最多 {ContextPacker.MaxScriptChars:N0} 字符，超出截断并在窗口与输出区提示）。\n" +
                 "回复里的 ``` 代码块会自动用等宽字体单独显示，并带「复制代码」按钮（复制内容不含围栏，流式输出中未闭合的代码块也可复制）。\n" +
+                "「审查输入」区（W4-01）：显示选中 .cs 的文件名 / 总行数 / 字符数，可展开预览带行号文本（`N | 原文`）；" +
+                "点「审查选中脚本」或菜单 Tools/AI 助手/审查选中脚本 会在 Console 打印路径与行数（本步只准备输入，不发请求）。\n" +
                 "Key 来源（环境变量 / 临时输入 / 仓库外本地配置）见左侧「设置…」；请求体与结果打印到 Console。",
                 MessageType.Info);
             EditorGUILayout.Space(4f);
@@ -247,6 +317,41 @@ namespace UnityAiAssistant.Editor.UI
             }
         }
 
+        /// <summary>
+        /// W4-01：审查输入区——显示当前选中脚本的文件名 / 总行数 / 字符数 / 带行号后估算，
+        /// 可折叠预览前 10 行带行号文本；选不中 .cs 时给出黄色提示（未选中 / 场景对象 / 文件夹 / 非 .cs / 读取失败）。
+        /// </summary>
+        private void DrawReviewInputArea()
+        {
+            EditorGUILayout.LabelField("审查输入（W4-01）", EditorStyles.boldLabel);
+            if (_reviewInput != null)
+            {
+                EditorGUILayout.HelpBox(
+                    ScriptReviewInput.FormatSummary(_reviewInput),
+                    _reviewInput.ExceedsBudget ? MessageType.Warning : MessageType.Info);
+
+                _showReviewPreview = EditorGUILayout.Foldout(
+                    _showReviewPreview,
+                    $"预览带行号文本（前 {ScriptReviewInput.DefaultPreviewLines} 行）",
+                    true);
+                if (_showReviewPreview)
+                {
+                    EditorGUILayout.LabelField(
+                        ScriptReviewInput.BuildPreview(_reviewInput),
+                        EditorStyles.wordWrappedMiniLabel);
+                }
+            }
+            else
+            {
+                string reason = string.IsNullOrEmpty(_reviewError)
+                    ? "请先在 Project 窗口选中一个 .cs 脚本"
+                    : _reviewError;
+                EditorGUILayout.HelpBox($"审查输入：{reason}", MessageType.Warning);
+            }
+
+            EditorGUILayout.Space(4f);
+        }
+
         private void DrawActionBar()
         {
             using (new EditorGUILayout.HorizontalScope())
@@ -254,6 +359,15 @@ namespace UnityAiAssistant.Editor.UI
                 if (GUILayout.Button("设置…", GUILayout.Width(70f), GUILayout.Height(24f)))
                 {
                     AIAssistantSettingsWindow.Open();
+                }
+
+                // W4-01：读取选中 .cs 全文并生成带行号文本；本步只准备输入 + 打 Console 日志，不发请求。
+                using (new EditorGUI.DisabledScope(_isSending))
+                {
+                    if (GUILayout.Button("审查选中脚本", GUILayout.Width(100f), GUILayout.Height(24f)))
+                    {
+                        PrepareReviewInput();
+                    }
                 }
 
                 GUILayout.FlexibleSpace();
