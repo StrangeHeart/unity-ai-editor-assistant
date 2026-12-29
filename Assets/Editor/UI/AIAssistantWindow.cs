@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using UnityAiAssistant.Editor.Core;
@@ -24,7 +25,10 @@ namespace UnityAiAssistant.Editor.UI
     /// 带标题栏与「复制代码」按钮，点击写入 `EditorGUIUtility.systemCopyBuffer`（不含围栏，按钮短暂显示「已复制 ✓」并打 Console 日志）；
     /// 流式中未闭合的代码块同样实时显示与复制。
     /// W4-01 起新增「审查输入」区：随 Project 窗口选中自动展示当前 .cs 的文件名 / 总行数 / 字符数 / 带行号后的 token 估算，
-    /// 可通过窗口按钮或菜单 Tools/AI 助手/审查选中脚本 读取全文并生成带行号文本，同时在 Console 打印路径与行数（本步不发请求）。
+    /// 可通过窗口按钮或菜单 Tools/AI 助手/审查选中脚本 读取全文并生成带行号文本，同时在 Console 打印路径与行数。
+    /// W4-02 起「审查选中脚本」按钮 / 菜单会真正发起审查请求：使用审查专用 Prompt（固定六类审查项 + 纯 JSON 数组 Schema），
+    /// 流式显示原始回复后由 <see cref="ReviewResultParser"/> 解析为结构化问题列表——成功在输出区与 Console 给出统计，
+    /// 失败保留原始回复并标注「降级显示」；结构化结果缓存在窗口里供 W4-03 的列表 UI 与点击定位使用。
     /// </summary>
     public class AIAssistantWindow : EditorWindow
     {
@@ -85,6 +89,12 @@ namespace UnityAiAssistant.Editor.UI
         /// <summary>W4-01：审查输入区「预览带行号文本」折叠状态（默认收起，避免每次都占用窗口高度）。</summary>
         private bool _showReviewPreview;
 
+        /// <summary>W4-02：最近一次审查的解析结果（成功为结构化问题列表，失败为降级纯文本；供 W4-03 列表 UI 与定位使用）。</summary>
+        private CodeReviewResult _lastReviewResult;
+
+        /// <summary>W4-02：最近一次审查对应的输入快照（脚本路径 / 总行数），与 <see cref="_lastReviewResult"/> 配对。</summary>
+        private ScriptReviewInput.ReviewInput _lastReviewedInput;
+
         /// <summary>「点击停止 → 请求真正结束」的计时器，仅用于 Console 日志验证 1 秒内结束。</summary>
         private System.Diagnostics.Stopwatch _stopStopwatch;
 
@@ -110,11 +120,11 @@ namespace UnityAiAssistant.Editor.UI
             OpenWindow();
         }
 
-        /// <summary>W4-01：菜单入口「Tools/AI 助手/审查选中脚本」——打开窗口并读取当前选中的 .cs，Console 打印路径与行数。</summary>
+        /// <summary>W4-02：菜单入口「Tools/AI 助手/审查选中脚本」——打开窗口并对当前选中的 .cs 发起审查请求（先打印审查输入日志）。</summary>
         [MenuItem(ReviewMenuPath)]
         public static void ReviewSelectedScriptFromMenu()
         {
-            OpenWindow().PrepareReviewInput();
+            OpenWindow().ReviewSelectedScript();
         }
 
         /// <summary>打开 / 聚焦 AI 助手窗口并返回实例（供菜单入口复用，避免重复写 GetWindow 参数）。</summary>
@@ -191,7 +201,7 @@ namespace UnityAiAssistant.Editor.UI
 
         /// <summary>
         /// W4-01：刷新审查输入缓存（读取选中 .cs 全文并生成带行号文本与统计）；选不中时记录中文原因。
-        /// 不打印 Console 日志——只有点击按钮或菜单入口 <see cref="PrepareReviewInput"/> 时才验收式打印。
+        /// 不打印 Console 日志——只有点击按钮或菜单入口 <see cref="ReviewSelectedScript"/> 发起审查时才验收式打印。
         /// </summary>
         private void RefreshReviewInput()
         {
@@ -208,22 +218,149 @@ namespace UnityAiAssistant.Editor.UI
         }
 
         /// <summary>
-        /// W4-01：准备审查输入（按钮 / 菜单入口）——重新读盘拿最新内容，成功打印路径 / 文件名 / 行数 / 字符数，
-        /// 失败打印中文原因（不弹阻塞对话框）。本步只准备输入并展示，不发起网络请求（W4-02 再接审查 Prompt）。
+        /// W4-02：点击「审查选中脚本」/ 菜单入口——重新读盘拿最新选中脚本并发起审查请求
+        /// （不等待，结果由 <see cref="ReviewSelectedScriptAsync"/> 回写界面）。请求进行中忽略重复点击。
         /// </summary>
-        private void PrepareReviewInput()
+        private void ReviewSelectedScript()
         {
-            RefreshReviewInput();
-            if (_reviewInput != null)
+            if (_isSending)
             {
-                Debug.Log(ScriptReviewInput.FormatLog(_reviewInput));
-            }
-            else
-            {
-                Debug.LogWarning($"[AI 助手] 无法准备审查输入：{_reviewError}");
+                return;
             }
 
+            _ = ReviewSelectedScriptAsync();
+        }
+
+        /// <summary>
+        /// W4-02：审查选中脚本的主链路：
+        /// 刷新审查输入（失败打 Warning 并中止，不发请求）→ 读配置 → 拼审查 user message（带行号全文）
+        /// → 用审查专用 System Prompt（<see cref="ReviewPrompt.System"/>）流式请求 LLMClient（原始回复实时显示）
+        /// → 成功后用 <see cref="ReviewResultParser.Parse"/> 解析 JSON 数组：
+        ///   成功：缓存结构化结果，输出区与 Console 给出条数 / 严重度统计（含跳过与行号越界提示）；
+        ///   失败：保留原始回复并追加「降级显示」说明，Console 打解析失败原因；
+        /// 取消 / 失败与普通发送一致（保留已输出内容、按钮恢复「发送」）。
+        /// 审查请求固定使用审查 Prompt，不受「使用 System Prompt」开关影响（普通问答的三节结构与 JSON 数组冲突）。
+        /// </summary>
+        private async Task ReviewSelectedScriptAsync()
+        {
+            RefreshReviewInput();
+            if (_reviewInput == null)
+            {
+                Debug.LogWarning($"[AI 助手] 无法审查选中脚本：{_reviewError}");
+                return;
+            }
+
+            LLMConfig config = LLMConfig.Load();
+            ScriptReviewInput.ReviewInput input = _reviewInput;
+            if (!config.IsValid)
+            {
+                AppendOutput($"> [审查] {input.AssetPath}\n[配置错误] {config.ValidationError}\n\n");
+                return;
+            }
+
+            string userMessage = ReviewPrompt.BuildUserMessage(input);
+
+            _isSending = true;
+            _stopRequested = false;
+            _stopStopwatch = null;
+            _lastReviewResult = null;
+            _lastReviewedInput = input;
+            _requestCts = new CancellationTokenSource();
+
+            // 验收依据：先打印审查输入日志（与 W4-01 同口径），再打印本次审查请求的 Prompt 与 token 粗估。
+            Debug.Log(ScriptReviewInput.FormatLog(input));
+            Debug.Log(FormatReviewRequestLog(input, userMessage));
+
+            AppendOutput($"> [审查] {input.AssetPath}（{input.LineCount:N0} 行）\n");
+            AppendOutput(
+                $"[审查] 使用审查 System Prompt（{ReviewPrompt.System.Length:N0} 字符），要求返回 JSON 数组：" +
+                $"{ReviewPrompt.FieldLine} / {ReviewPrompt.FieldSeverity} / {ReviewPrompt.FieldIssue} / {ReviewPrompt.FieldSuggestion}。\n");
             Repaint();
+
+            bool receivedAnyDelta = false;
+            int receivedChars = 0;
+
+            try
+            {
+                LLMClient client = new LLMClient(config);
+                LLMResult result = await client.SendChatStreamAsync(
+                    userMessage,
+                    delta =>
+                    {
+                        if (this == null)
+                        {
+                            return; // 窗口在等待期间被关闭
+                        }
+
+                        receivedAnyDelta = true;
+                        receivedChars += delta.Length;
+                        AppendOutput(delta);
+                    },
+                    _requestCts.Token,
+                    ReviewPrompt.System);
+
+                if (this == null)
+                {
+                    return; // 窗口在等待期间被关闭
+                }
+
+                string separator = receivedAnyDelta ? "\n" : string.Empty;
+
+                if (result.IsSuccess)
+                {
+                    // W4-02 验收依据：模型原始回复能解析成结构化问题列表；失败时保留原文并标注降级。
+                    CodeReviewResult review = ReviewResultParser.Parse(result.Content, input.LineCount);
+                    _lastReviewResult = review;
+                    Debug.Log(FormatReviewResultLog(review));
+
+                    AppendOutput($"{separator}{FormatReviewOutputNotice(review)}\n");
+                    AppendOutput(
+                        $"（tokens: prompt={result.PromptTokens}, completion={result.CompletionTokens}, total={result.TotalTokens}）\n\n");
+                }
+                else if (result.Kind == LLMResult.ErrorKind.Cancelled)
+                {
+                    AppendOutput($"{separator}[已停止] {FormatStoppedMessage(receivedChars)}\n\n");
+                }
+                else
+                {
+                    // 重试过才标注尝试次数，避免首次失败时输出显得啰嗦。
+                    string attemptsText = result.Attempts > 1 ? $"（共尝试 {result.Attempts} 次）" : string.Empty;
+                    AppendOutput($"{separator}[请求失败] {result.ErrorMessage}{attemptsText}\n\n");
+                }
+            }
+            catch (Exception ex)
+            {
+                // LLMClient 已把网络/解析问题转成 LLMResult；这里兜底处理未预期异常，避免静默丢失。
+                Debug.LogError($"[AI 助手] 审查时发生未预期异常：{ex}");
+                if (this != null)
+                {
+                    string separator = receivedAnyDelta ? "\n" : string.Empty;
+                    AppendOutput($"{separator}[请求失败] 未预期异常：{ex.Message}\n\n");
+                }
+            }
+            finally
+            {
+                bool stopRequestedByUser = _stopRequested;
+                long stopElapsedMilliseconds = _stopStopwatch != null ? _stopStopwatch.ElapsedMilliseconds : 0;
+
+                CancellationTokenSource cts = _requestCts;
+                _requestCts = null;
+                _isSending = false;
+                _stopRequested = false;
+                _stopStopwatch = null;
+                cts?.Dispose();
+
+                if (stopRequestedByUser)
+                {
+                    Debug.Log(
+                        $"[AI 助手] 审查请求已停止：点击停止到结束耗时 {stopElapsedMilliseconds} ms，已保留 {receivedChars} 字符，按钮已恢复为「发送」。");
+                }
+
+                if (this != null)
+                {
+                    Repaint();
+                }
+            }
         }
 
         private void DrawHeader()
@@ -236,8 +373,9 @@ namespace UnityAiAssistant.Editor.UI
                 "默认使用 System Prompt（Unity 资深工具工程师 + 固定输出「结论 / 代码 / 注意事项」）；可取消勾选做「有无 System Prompt」对比，Console 会打印结构检查结果。\n" +
                 $"勾选「附上选中的 .cs 脚本」后，会把 Project 窗口选中的脚本拼到问题前（单文件最多 {ContextPacker.MaxScriptChars:N0} 字符，超出截断并在窗口与输出区提示）。\n" +
                 "回复里的 ``` 代码块会自动用等宽字体单独显示，并带「复制代码」按钮（复制内容不含围栏，流式输出中未闭合的代码块也可复制）。\n" +
-                "「审查输入」区（W4-01）：显示选中 .cs 的文件名 / 总行数 / 字符数，可展开预览带行号文本（`N | 原文`）；" +
-                "点「审查选中脚本」或菜单 Tools/AI 助手/审查选中脚本 会在 Console 打印路径与行数（本步只准备输入，不发请求）。\n" +
+                "「审查输入」区（W4-01）：显示选中 .cs 的文件名 / 总行数 / 字符数，可展开预览带行号文本（`N | 原文`）。\n" +
+                "点「审查选中脚本」或菜单 Tools/AI 助手/审查选中脚本 会用审查专用 Prompt 发起请求（固定六类审查项，要求返回 JSON 数组 " +
+                "line / severity / issue / suggestion）；解析成功在输出区与 Console 给出统计，解析失败保留原始回复并标注「降级显示」。\n" +
                 "Key 来源（环境变量 / 临时输入 / 仓库外本地配置）见左侧「设置…」；请求体与结果打印到 Console。",
                 MessageType.Info);
             EditorGUILayout.Space(4f);
@@ -361,12 +499,12 @@ namespace UnityAiAssistant.Editor.UI
                     AIAssistantSettingsWindow.Open();
                 }
 
-                // W4-01：读取选中 .cs 全文并生成带行号文本；本步只准备输入 + 打 Console 日志，不发请求。
+                // W4-02：读取选中 .cs 全文并发起审查请求（审查专用 Prompt，结果解析为 JSON 问题列表，失败降级纯文本）。
                 using (new EditorGUI.DisabledScope(_isSending))
                 {
                     if (GUILayout.Button("审查选中脚本", GUILayout.Width(100f), GUILayout.Height(24f)))
                     {
-                        PrepareReviewInput();
+                        ReviewSelectedScript();
                     }
                 }
 
@@ -645,6 +783,117 @@ namespace UnityAiAssistant.Editor.UI
         }
 
         /// <summary>
+        /// W4-02：审查请求发出前的 Console 日志（纯逻辑，便于单测）：路径、带行号脚本字符数、审查 Prompt 字符数、
+        /// user message 字符数与整条请求的 token 粗估（与 W3-04 的 2 字符 ≈ 1 token 口径一致）。
+        /// </summary>
+        internal static string FormatReviewRequestLog(ScriptReviewInput.ReviewInput input, string userMessage)
+        {
+            if (input == null)
+            {
+                return "[AI 助手] 审查请求：未准备审查输入。";
+            }
+
+            int userChars = userMessage != null ? userMessage.Length : 0;
+            int totalChars = ReviewPrompt.System.Length + userChars;
+            return $"[AI 助手] 审查请求：{input.AssetPath}；带行号脚本 {input.NumberedCharCount:N0} 字符；" +
+                   $"审查 System Prompt {ReviewPrompt.System.Length:N0} 字符；user message {userChars:N0} 字符；" +
+                   $"整条请求估算约 {ContextPacker.EstimateTokens(totalChars):N0} tokens。";
+        }
+
+        /// <summary>
+        /// W4-02：审查结果的 Console 验收日志（纯逻辑，便于单测）。
+        /// - 成功：`[AI 助手] 审查结果：解析成功，共 N 条问题（高 X / 中 Y / 低 Z）；[未识别严重度 U；][字段不全已跳过 M 条；][行号超出范围 R 条（共 L 行）；]原始回复 K 字符。`
+        /// - 降级：`[AI 助手] 审查结果：结构化解析失败（原因），已降级为纯文本显示；原始回复 K 字符。`
+        /// </summary>
+        internal static string FormatReviewResultLog(CodeReviewResult result)
+        {
+            if (result == null)
+            {
+                return "[AI 助手] 审查结果：未解析。";
+            }
+
+            int rawChars = result.RawText != null ? result.RawText.Length : 0;
+            if (!result.IsSuccess)
+            {
+                return $"[AI 助手] 审查结果：结构化解析失败（{result.Error}），已降级为纯文本显示；原始回复 {rawChars} 字符。";
+            }
+
+            StringBuilder builder = new StringBuilder();
+            builder.Append("[AI 助手] 审查结果：解析成功，共 ").Append(result.Count).Append(" 条问题（")
+                .Append("高 ").Append(result.HighCount)
+                .Append(" / 中 ").Append(result.MediumCount)
+                .Append(" / 低 ").Append(result.LowCount);
+            if (result.UnknownSeverityCount > 0)
+            {
+                builder.Append(" / 未识别严重度 ").Append(result.UnknownSeverityCount);
+            }
+
+            builder.Append("）");
+            if (result.InvalidItemCount > 0)
+            {
+                builder.Append("；字段不全已跳过 ").Append(result.InvalidItemCount).Append(" 条");
+            }
+
+            if (result.LineOutOfRangeCount > 0)
+            {
+                builder.Append("；行号超出范围 ").Append(result.LineOutOfRangeCount)
+                    .Append(" 条（共 ").Append(result.MaxLine).Append(" 行）");
+            }
+
+            builder.Append("；原始回复 ").Append(rawChars).Append(" 字符。");
+            return builder.ToString();
+        }
+
+        /// <summary>
+        /// W4-02：审查结束后追加到输出区的结构化摘要（纯逻辑，便于单测）。
+        /// - 成功且 0 条：`[审查结果] 解析成功：未发现问题（模型返回空数组 []）。`
+        /// - 成功有 N 条：`[审查结果] 解析成功：共 N 条问题（高 X / 中 Y / 低 Z）；[…] ；结果已缓存，W4-03 将展示为可点击列表。`
+        /// - 降级：`[降级显示] 结构化解析失败（原因），已按纯文本保留上面的原始回复；请查看原文或重试。`
+        /// </summary>
+        internal static string FormatReviewOutputNotice(CodeReviewResult result)
+        {
+            if (result == null)
+            {
+                return "[审查结果] 未解析。";
+            }
+
+            if (!result.IsSuccess)
+            {
+                return $"[降级显示] 结构化解析失败（{result.Error}），已按纯文本保留上面的原始回复；请查看原文或重试。";
+            }
+
+            if (result.Count == 0)
+            {
+                return "[审查结果] 解析成功：未发现问题（模型返回空数组 []）。";
+            }
+
+            StringBuilder builder = new StringBuilder();
+            builder.Append("[审查结果] 解析成功：共 ").Append(result.Count).Append(" 条问题（")
+                .Append("高 ").Append(result.HighCount)
+                .Append(" / 中 ").Append(result.MediumCount)
+                .Append(" / 低 ").Append(result.LowCount);
+            if (result.UnknownSeverityCount > 0)
+            {
+                builder.Append(" / 未识别严重度 ").Append(result.UnknownSeverityCount);
+            }
+
+            builder.Append("）");
+            if (result.InvalidItemCount > 0)
+            {
+                builder.Append("；字段不全已跳过 ").Append(result.InvalidItemCount).Append(" 条");
+            }
+
+            if (result.LineOutOfRangeCount > 0)
+            {
+                builder.Append("；行号超出范围 ").Append(result.LineOutOfRangeCount)
+                    .Append(" 条（脚本共 ").Append(result.MaxLine).Append(" 行）");
+            }
+
+            builder.Append("；结果已缓存，W4-03 将展示为可点击列表。");
+            return builder.ToString();
+        }
+
+        /// <summary>
         /// 用户点击「停止」（W3-02）：先把按钮切到「正在停止…」并开始计时，再置位取消令牌。
         /// 真正的网络中止由 LLMClient 在下一帧检查到取消后调用 request.Abort()（UnityWebRequest 只能在主线程操作），
         /// 这里不直接碰请求对象；已输出的文本原样保留在界面上，不会被清空。
@@ -838,7 +1087,7 @@ namespace UnityAiAssistant.Editor.UI
             Repaint();
         }
 
-        /// <summary>清空输入与输出区域（含代码块分段与复制提示状态）。</summary>
+        /// <summary>清空输入与输出区域（含代码块分段、复制提示状态与最近一次审查结果）。</summary>
         private void Clear()
         {
             _inputText = string.Empty;
@@ -846,6 +1095,8 @@ namespace UnityAiAssistant.Editor.UI
             _outputSegments = new List<CodeBlockParser.OutputSegment>();
             _copiedCodeIndex = -1;
             _copiedFlashUntil = 0;
+            _lastReviewResult = null;
+            _lastReviewedInput = null;
             _outputScroll = Vector2.zero;
             GUI.FocusControl(null);
             Repaint();

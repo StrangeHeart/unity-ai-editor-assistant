@@ -135,5 +135,106 @@ namespace UnityAiAssistant.Editor.Tests
 
             Assert.AreEqual("[AI 助手] 已复制代码块 #2（代码，5 字符）到剪贴板。", log);
         }
+
+        [Test]
+        public void FormatReviewRequestLog_ReportsCharsAndTokenEstimate()
+        {
+            ScriptReviewInput.ReviewInput input =
+                ScriptReviewInput.Prepare("Assets/Scripts/Test/BadExample.cs", "a\nb");
+
+            string log = AIAssistantWindow.FormatReviewRequestLog(input, "请审查");
+
+            StringAssert.Contains("Assets/Scripts/Test/BadExample.cs", log);
+            StringAssert.Contains("带行号脚本 11 字符", log); // "1 | a\n2 | b" 共 11 字符
+            StringAssert.Contains("审查 System Prompt", log);
+            StringAssert.Contains("user message 3 字符", log);
+            StringAssert.Contains("tokens", log);
+        }
+
+        [Test]
+        public void FormatReviewRequestLog_NullInput_ReturnsNotPrepared()
+        {
+            Assert.AreEqual("[AI 助手] 审查请求：未准备审查输入。", AIAssistantWindow.FormatReviewRequestLog(null, null));
+        }
+
+        [Test]
+        public void FormatReviewResultLog_Success_ReportsCountsAndRawChars()
+        {
+            CodeReviewResult result = ReviewResultParser.Parse(
+                "[{\"line\": 1, \"severity\": \"高\", \"issue\": \"a\", \"suggestion\": \"s\"}," +
+                "{\"line\": 2, \"severity\": \"中\", \"issue\": \"a\", \"suggestion\": \"s\"}," +
+                "{\"line\": 3, \"severity\": \"低\", \"issue\": \"a\", \"suggestion\": \"s\"}]");
+
+            string log = AIAssistantWindow.FormatReviewResultLog(result);
+
+            StringAssert.Contains("[AI 助手] 审查结果：解析成功，共 3 条问题（高 1 / 中 1 / 低 1）", log);
+            StringAssert.Contains("原始回复", log);
+            StringAssert.Contains("字符", log);
+        }
+
+        [Test]
+        public void FormatReviewResultLog_WithSkippedAndOutOfRange_ReportsNotes()
+        {
+            CodeReviewResult result = ReviewResultParser.Parse(
+                "[{\"line\": 12, \"severity\": \"高\", \"issue\": \"a\", \"suggestion\": \"s\"}," +
+                "{\"line\": 2, \"severity\": \"低\", \"issue\": \"a\"}]",
+                maxLine: 10);
+
+            string log = AIAssistantWindow.FormatReviewResultLog(result);
+
+            StringAssert.Contains("共 1 条问题（高 1 / 中 0 / 低 0）", log);
+            StringAssert.Contains("字段不全已跳过 1 条", log);
+            StringAssert.Contains("行号超出范围 1 条（共 10 行）", log);
+        }
+
+        [Test]
+        public void FormatReviewResultLog_Fallback_ReportsReasonAndRawChars()
+        {
+            CodeReviewResult result = ReviewResultParser.Parse("不是 JSON 的回复");
+
+            string log = AIAssistantWindow.FormatReviewResultLog(result);
+
+            StringAssert.Contains("[AI 助手] 审查结果：结构化解析失败（", log);
+            StringAssert.Contains("已降级为纯文本显示", log);
+            StringAssert.Contains("原始回复 11 字符", log);
+        }
+
+        [Test]
+        public void FormatReviewResultLog_Null_ReturnsNotParsed()
+        {
+            Assert.AreEqual("[AI 助手] 审查结果：未解析。", AIAssistantWindow.FormatReviewResultLog(null));
+        }
+
+        [Test]
+        public void FormatReviewOutputNotice_SuccessZero_ReportsNoIssues()
+        {
+            string notice = AIAssistantWindow.FormatReviewOutputNotice(ReviewResultParser.Parse("[]"));
+
+            Assert.AreEqual("[审查结果] 解析成功：未发现问题（模型返回空数组 []）。", notice);
+        }
+
+        [Test]
+        public void FormatReviewOutputNotice_SuccessWithIssues_ReportsCountsAndW403Hint()
+        {
+            CodeReviewResult result = ReviewResultParser.Parse(
+                "[{\"line\": 1, \"severity\": \"高\", \"issue\": \"a\", \"suggestion\": \"s\"}," +
+                "{\"line\": 2, \"severity\": \"低\", \"issue\": \"a\", \"suggestion\": \"s\"}]");
+
+            string notice = AIAssistantWindow.FormatReviewOutputNotice(result);
+
+            StringAssert.Contains("[审查结果] 解析成功：共 2 条问题（高 1 / 中 0 / 低 1）", notice);
+            StringAssert.Contains("W4-03", notice);
+        }
+
+        [Test]
+        public void FormatReviewOutputNotice_Fallback_ReportsFallback()
+        {
+            CodeReviewResult result = ReviewResultParser.Parse("模型拒绝回答");
+
+            string notice = AIAssistantWindow.FormatReviewOutputNotice(result);
+
+            StringAssert.Contains("[降级显示] 结构化解析失败（", notice);
+            StringAssert.Contains("请查看原文或重试", notice);
+        }
     }
 }
