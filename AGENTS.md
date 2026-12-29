@@ -1,7 +1,7 @@
-# AGENTS.md — 项目约定 v0.3
+# AGENTS.md — 项目约定 v0.4
 
 > 任何 AI（Cursor / Copilot / 其他助手）在本仓库写代码前**先读本文件**。人也要照它 review。
-> 上次更新：2026-12-26（v0.3：SSE 流式红线、已知坑补充 SSE 断行 / 空闲超时 / 上下文截断 / 嵌套 ScrollView 警告等）。
+> 上次更新：2026-12-29（v0.4：新增 §9 评测基线（W4-04：4 雷 5 次全检出、行号 100%、误报 0）；已知坑补充答案注释、模型输出需程序归一排序、富文本尖括号、报告落盘与表格转义、评测期 500 重试、外部编辑器跳行）。
 
 ## 1. 项目是什么
 
@@ -18,7 +18,7 @@
 | 程序集 | 仅 Editor 侧（`Assets/Editor/` → `Assembly-CSharp-Editor`）；**不涉及热更**（无 HybridCLR / YooAsset），不引入第三方 DLL，除非先讨论并说明理由 |
 | 命名空间 | 根 `UnityAiAssistant`，按层：`UnityAiAssistant.Editor.Core` / `.Tools` / `.UI` |
 | AI 编码工具 | Cursor；LLM 走 **OpenAI 兼容接口**（默认 DeepSeek，`baseUrl` / `model` 可配置） |
-| 测试 | Unity Test Framework 1.1.33：EditMode 测试放 `Assets/Tests/Editor/`（编入 `Assembly-CSharp-Editor`，无需 asmdef；当前 **116 个**）；**改完代码 / 提示文案 / 接口 / 常量 / 错误信息后全量 Run All** |
+| 测试 | Unity Test Framework 1.1.33：EditMode 测试放 `Assets/Tests/Editor/`（编入 `Assembly-CSharp-Editor`，无需 asmdef；当前 **280 个**）；**改完代码 / 提示文案 / 接口 / 常量 / 错误信息后全量 Run All** |
 
 ## 3. 目录结构
 
@@ -87,6 +87,26 @@ README.md
 - **嵌套 ScrollView 样式警告（W3-05）**：`EditorGUILayout.BeginScrollView(scroll, alwaysShowHorizontal, alwaysShowVertical, horizontalScrollbar, verticalScrollbar, background)` 参数顺序固定。W3-05 初版在代码块里嵌套横向 `ScrollView`，把横向样式传进纵向槽位且横向用 `GUIStyle.none`，长行出现时 DarkSkin 查找派生样式失败，Layout / Repaint 每帧刷 `Unable to find style 'horizontalscrollbardownbutton' in skin 'DarkSkin' repaint`。**外层已有纵向 ScrollView 时，不要在内部再嵌套自定义样式的 ScrollView**；当前代码块用等宽字体 + `wordWrap = true` + `CalcHeight` 自动折行（不做横向滚动条），复制仍用未折行的原始 `block.Content`。
 - **改文案同步测试断言（W3-03 教训）**：测试会锁定 Prompt 关键字、错误提示、日志文案（如 `SystemPromptTests`、`AIAssistantWindowTests`、`CodeBlockParserTests`）；改 Prompt / 提示 / 日志 / 常量后同步改断言并**全量** Run All，不只跑新加的测试。
 - **Unity 导入期改文件**：导入进行中反复改写脚本会偶发 `Import Error Code:(4) ... SourceAssetDB has modification time of ... while content on disk ...`，`Ctrl+R` 刷新或重启即消失，不是代码问题。
+- **审查素材不放答案注释（W4-04）**：`BadExample.cs` 的「雷 N」与类头 `///` 说明已删除（33 → 26 行，4 雷：L8 `public float moveSpeed`、L14 `_target.position` 未判空、L16 每帧 `new List`、L19 每帧 `GetComponent`），**不要再加回答案注释**；改素材后同步 `docs/practice/W4-04-eval-record.md` §2 答案表并复跑评测。
+- **模型输出只是候选，程序负责收卷（W4-02/03/04）**：模型输出顺序不保证（第 5 轮 14 → 19 → 16 → 8），severity 在边界会波动（雷 1 中 4 / 高 1），行号可能越界或类型不统一 → `ReviewResultParser` 逐条校验、`ReviewSeverity.Normalize` 归一、`CodeReviewResult.GetSortedIssues()` 排序、`ReviewIssueLocator.ResolveTarget` 钳制；UI 不直接信任模型顺序或原始 severity 字符串。`JsonUtility` 不能解析顶层数组，模型 JSON 走自写游标解析器，降级必须保留 `raw` 原文。
+- **展示模型原文的样式关掉 `richText`（W4-03）**：模型输出可能含 `List<Vector3>` 尖括号，`GUIStyle` 开 `richText` 会被当富文本标签吞掉；问题卡片 / 代码类文本用 `richText = false` + `wordWrap = true`。
+- **外部编辑器跳行依赖配置（W4-03）**：`AssetDatabase.OpenAsset(script, line)` 的跳行取决于 `Preferences > External Tools` 所配脚本编辑器（VS / Rider / VS Code 支持行号）；脚本被删 / 改名 / 0 行脚本会失败，`ReviewIssueLocator` 返回中文原因并把 `路径:行号` 写剪贴板兜底；`TryOpenAtLine` 不在 EditMode 单测里调用。
+- **审查报告落盘与表格转义（W4-05）**：报告写到**项目根目录**（`Application.dataPath` 上一级）的 `review-report-yyyyMMdd-HHmmss.md` 与 `review-report.md`，不进 `Assets/`、由 `.gitignore` 的 `/review-report*.md` 忽略；UTF-8 无 BOM；「修复前」只取 `ReviewInput.Content` 原文（越界 / 空行 / 缺原文写明原因，不编造代码），「修复后」只是模型建议方向（Schema 无改后代码）；Markdown 表格单元格必须折成单行并转义竖线，否则多行建议会破版；导出 / 复制失败只写状态行 + Warning，不抛异常、不弹阻塞对话框。
+- **评测期间服务端瞬时 500（W4-04）**：DeepSeek 偶发 `HTTP 500 internal_error`，评测脚本按退避重试（最多 3 次、间隔 3 秒）并记录 `attempts`；失败轮次不计为「检出 0」，重试后的有效样本才计入 5 轮。
 
 ---
-_变更记录：v0.0 项目初始化草稿（2026-12-15）→ v0.1 补全环境、命名、目录边界、红线与验收（2026-12-17）→ v0.2 更新 Key 存储与三级优先级、网络红线（http/https、禁止重定向、失败转 LLMResult、Abort 主线程）、测试全量要求、新增「已知坑」（2026-12-22，W2-06）→ v0.2 补充 `docs/ARCHITECTURE.md` 目录与验收同步项（2026-12-22）。→ v0.3 补充 SSE 流式红线（按字节缓冲整行 UTF-8 解码、空闲超时、仅未输出前重试、取消保留内容、回调加锁）、已知坑新增 SSE 跨块、流式重试、token 粗估 / 上下文截断、嵌套 ScrollView 样式警告、改文案同步测试、导入期改文件（2026-12-26，W3-06）。_
+
+## 9. 评测基线（W4-04 起）
+
+- **评测素材**：`Assets/Scripts/Test/BadExample.cs`（26 行 / 673 字符；4 雷：L8 `public float moveSpeed` 命名与可见性、L14 `_target.position` 未判空、L16 `Update` 每帧 `new List<Vector3>`、L19 `Update` 每帧 `GetComponent<Rigidbody>`；L22 `MovePosition` 为素材自带的额外可优化点，不属 4 雷）。答案表与评分口径见 `docs/practice/W4-04-eval-record.md`。
+- **当前基线**（2026-12-29，`deepseek-chat`，`ReviewPrompt.System` 1,145 字符，`stream=false`、`max_tokens=1024`，5 次）：
+  - 平均检出率 **100%**（20 / 20 格，每轮 4/4；验收线「至少检出 2 个」）；
+  - 行号准确率 **100%**（20 / 20 精确，无 ±1、无越界）；
+  - 误报 **0**（5 轮共 21 条问题中 0 条误报）、额外合理建议 1 条（第 4 轮 L22）、解析降级 0、重复 0；
+  - severity：雷 3 高 5/5、雷 1 中 4 / 高 1、雷 2 中 5/5、雷 4 低 5/5；
+  - 服务端 `prompt_tokens=852`（估算 1,020，约 1.2 倍保守）；`completion_tokens` 208 ~ 291。
+- **何时必须复跑**：改 `ReviewPrompt.System` / `ReviewResultParser` 容错规则 / `ReviewSeverity` 归一 / 换模型 / 改 `max_tokens` 后，用同一素材（`1494d74` 版）按 `W4-04-eval-record.md` §3 口径跑 5 次，对照「检出率 / 行号 / 误报 / 降级」四项，不凭感觉说「变好了」。
+- **局限**：单文件 26 行、单模型、默认温度、5 次；只代表「显式性能 / 空引用 / 命名」类问题的小文件基线，不能推断大文件或其他模型；严重度在边界会波动，UI 依赖 `GetSortedIssues()` 程序排序；评测数据由离线脚本调用与窗口相同的 Prompt / 解析器 / 请求体得到（窗口手工复现步骤见记录 §8）。
+
+---
+_变更记录：v0.0 项目初始化草稿（2026-12-15）→ v0.1 补全环境、命名、目录边界、红线与验收（2026-12-17）→ v0.2 更新 Key 存储与三级优先级、网络红线（http/https、禁止重定向、失败转 LLMResult、Abort 主线程）、测试全量要求、新增「已知坑」（2026-12-22，W2-06）→ v0.2 补充 `docs/ARCHITECTURE.md` 目录与验收同步项（2026-12-22）。→ v0.3 补充 SSE 流式红线（按字节缓冲整行 UTF-8 解码、空闲超时、仅未输出前重试、取消保留内容、回调加锁）、已知坑新增 SSE 跨块、流式重试、token 粗估 / 上下文截断、嵌套 ScrollView 样式警告、改文案同步测试、导入期改文件→ v0.4 新增 §9 评测基线（W4-04）、已知坑新增答案注释、模型输出需程序归一排序、`richText = false`、报告落盘与表格转义、评测期 500 重试、外部编辑器跳行（2026-12-29，W4-06）。_

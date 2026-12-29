@@ -1,7 +1,7 @@
 # 项目说明与架构（从建项到当前）
 
 > 仓库：`unity-ai-editor-assistant`  
-> 最后更新：2026-12-29 ｜ 对应代码状态：`5062146` ｜ 阶段：第 4 周进行中（W4-01 ~ W4-05 完成，共 280 个测试）  
+> 最后更新：2026-12-29 ｜ 对应代码状态：`ae38f3b`（另含本次 W4-06 文档提交） ｜ 阶段：第 4 周完成（W4-01 ~ W4-06，共 280 个测试）  
 > 维护约定：本文档只写**已经发生的事实**；每次任务收尾按 [§9 维护清单](#9-如何扩展本文档维护约定) 补充。新增/修改脚本、调用链、配置项、错误类型后必须同步本文件。
 
 ## 目录
@@ -69,7 +69,7 @@
 | 测试 | Unity Test Framework 1.1.33，EditMode 测试 |
 | 依赖说明 | `com.boxqkrtm.ide.cursor`（Cursor 集成，生成 `.slnx` + SDK-style `.csproj`）；`.cursorignore` 排除 Unity 生成目录 |
 
-**红线与规范**：见仓库根目录 [`AGENTS.md`](../AGENTS.md)（当前 v0.3）。本文档不重复红线全文，只在涉及脚本时提示注意点。
+**红线与规范**：见仓库根目录 [`AGENTS.md`](../AGENTS.md)（当前 v0.4）。本文档不重复红线全文，只在涉及脚本时提示注意点。
 
 ---
 
@@ -120,7 +120,7 @@ unity-ai-editor-assistant/
 ├─ ProjectSettings/                 # Unity 工程设置（按红线不随意修改）
 ├─ docs/
 │  ├─ ARCHITECTURE.md               # 本文档：项目说明与架构
-│  ├─ weekly/                       # 周复盘：_template.md、week1.md、week2.md、week3.md
+│  ├─ weekly/                       # 周复盘：_template.md、week1.md、week2.md、week3.md、week4.md
 │  └─ practice/                     # 第 1~4 周练习与记录
 │     ├─ W1-04-prompts.md           # W1-04 A/B 提示词
 │     ├─ W1-04-compare.md           # W1-04 A/B 对比结论
@@ -138,7 +138,7 @@ unity-ai-editor-assistant/
 │     ├─ W4-03-review-list-notes.md      # W4-03 审查结果列表与定位：行号钳制、OpenAsset 跳行、复制与边界
 │     ├─ W4-04-eval-record.md            # W4-04 埋雷脚本评测：答案表、评分口径、5 次结果、检出率与误报统计
 │     └─ W4-05-export-report-notes.md    # W4-05 审查报告导出：报告结构、写盘约定、转义与边界
-├─ AGENTS.md                        # 项目约定 v0.3（AI 协作前必读）
+├─ AGENTS.md                        # 项目约定 v0.4（AI 协作前必读；§9 评测基线）
 ├─ README.md                        # 仓库说明与入口
 ├─ .gitignore                       # 忽略 Library/Temp/Logs/UserSettings 等
 └─ .cursorignore                    # 让 Cursor 索引时跳过 Unity 生成目录与工程文件
@@ -151,7 +151,7 @@ unity-ai-editor-assistant/
 ## 4. 改动时间线（从建项开始）
 
 > 日期均为**实际提交日期**（与八周计划表里的「计划周日期」不同：第 2 周提前在 12-21 ~ 12-22 完成）。  
-> 统计：建项至今共 43 次提交（第 1 周 8 次 + 第 2 周前环境准备 3 次 + 第 2 周 10 次 + 文档与口径 2 次 + W3-01 2 次 + W3-02 2 次 + W3-03 2 次 + W3-04 2 次 + W3-05 2 次 + W3-06 1 次 + W4-01 2 次 + W4-02 2 次 + W4-03 2 次 + W4-04 2 次 + W4-05 1 次）。
+> 统计：建项至今共 44 次提交（第 1 周 8 次 + 第 2 周前环境准备 3 次 + 第 2 周 10 次 + 文档与口径 2 次 + W3-01 2 次 + W3-02 2 次 + W3-03 2 次 + W3-04 2 次 + W3-05 2 次 + W3-06 1 次 + W4-01 2 次 + W4-02 2 次 + W4-03 2 次 + W4-04 2 次 + W4-05 2 次 + W4-06 1 次）。
 
 ### 4.1 总览
 
@@ -162,7 +162,7 @@ unity-ai-editor-assistant/
 | 第 2 周（最小闭环） | 2026-12-21 ~ 12-22 | 10 | EditorWindow、LLMClient、超时/重试、Key 安全存储与设置页、Code Review 修复、周复盘（8 次任务提交 + 2 次口径修正提交） |
 | 本文档与口径 | 2026-12-22 | 2 | 新增 `docs/ARCHITECTURE.md` 并同步入口；周复盘模板不再统计工时 |
 | 第 3 周（交互升级，完成） | 2026-12-25 ~ 12-26 | 11 | W3-01 SSE 流式输出（`SseParser`、`SseDownloadHandler`、`SendChatStreamAsync`、逐字显示，测试 40 → 53）；W3-02 停止按钮与请求取消（主按钮「发送 / 停止 / 正在停止…」切换、停止耗时日志，测试 53 → 60）；W3-03 System Prompt 与固定输出结构（`SystemPrompt` 常量 + 请求体 system 消息 + 窗口开关与结构检查，测试 60 → 69）；W3-04 上下文打包（`ContextPacker` 读取选中脚本、8k 预算截断 + 换行回退、token 粗估、拼到 user message 前、窗口状态提示与截断警告，测试 69 → 96）；W3-05 代码块渲染与一键复制（`CodeBlockParser` 围栏分段、等宽自动折行 + helpBox + 标题栏 + 复制按钮、未闭合块可复制，测试 96 → 116）；W3-06 第 3 周复盘 `docs/weekly/week3.md` 与 `AGENTS.md` v0.3 |
-| 第 4 周（代码审查，进行中） | 2026-12-29 | 9 | W4-01 审查输入准备（`ScriptReviewInput` 读取选中 `.cs` 全文、行号前缀文本、行数与字符统计、窗口「审查输入」区与「审查选中脚本」按钮 / 菜单入口、`ContextPacker` 抽共用读取、`BadExample.cs` 埋雷素材，测试 116 → 146）；W4-02 审查 Prompt 与输出 Schema（`ReviewPrompt` 六类审查项 + JSON 数组 Schema、`CodeReviewResult` / `ReviewSeverity` 归一与排序、`ReviewResultParser` 容错解析与失败降级、窗口接入审查请求与统计日志，测试 146 → 211）；W4-03 审查结果列表 UI 与定位（`ReviewIssueLocator` 行号钳制 + 卡片 / 剪贴板 / 日志文案 + `AssetDatabase.OpenAsset` 跳行、窗口「审查结果」区可点击卡片 + 定位 / 复制 + 降级 / 0 条 / 审查中状态，测试 211 → 247）；W4-04 埋雷脚本评测（`BadExample.cs` 去掉答案注释，5 次审查 4/4 雷全检出、平均检出率 100%、误报 0、记录 `W4-04-eval-record.md`）；W4-05 导出审查报告与问题清单（`ReviewReportBuilder` / `ReviewReportWriter`、窗口「导出报告 (.md)」「复制报告」「复制问题清单」、测试 247 → 280） |
+| 第 4 周（代码审查，完成） | 2026-12-29 | 10 | W4-01 审查输入准备（`ScriptReviewInput` 读取选中 `.cs` 全文、行号前缀文本、行数与字符统计、窗口「审查输入」区与「审查选中脚本」按钮 / 菜单入口、`ContextPacker` 抽共用读取、`BadExample.cs` 埋雷素材，测试 116 → 146）；W4-02 审查 Prompt 与输出 Schema（`ReviewPrompt` 六类审查项 + JSON 数组 Schema、`CodeReviewResult` / `ReviewSeverity` 归一与排序、`ReviewResultParser` 容错解析与失败降级、窗口接入审查请求与统计日志，测试 146 → 211）；W4-03 审查结果列表 UI 与定位（`ReviewIssueLocator` 行号钳制 + 卡片 / 剪贴板 / 日志文案 + `AssetDatabase.OpenAsset` 跳行、窗口「审查结果」区可点击卡片 + 定位 / 复制 + 降级 / 0 条 / 审查中状态，测试 211 → 247）；W4-04 埋雷脚本评测（`BadExample.cs` 去掉答案注释，5 次审查 4/4 雷全检出、平均检出率 100%、误报 0、行号 100%、记录 `W4-04-eval-record.md`）；W4-05 导出审查报告与问题清单（`ReviewReportBuilder` / `ReviewReportWriter`、窗口「导出报告 (.md)」「复制报告」「复制问题清单」、测试 247 → 280）；W4-06 第 4 周复盘（`docs/weekly/week4.md` 量化数据 + `AGENTS.md` v0.4 新增 §9 评测基线与已知坑） |
 
 ### 4.2 建项与第 1 周（2026-12-17 ~ 12-19）
 
@@ -2056,10 +2056,11 @@ data: [DONE]
 | 文档 | 内容 |
 |---|---|
 | [`README.md`](../README.md) | 仓库入口与打开方式 |
-| [`AGENTS.md`](../AGENTS.md) | 项目约定 v0.3：环境、命名、红线、验收、已知坑 |
+| [`AGENTS.md`](../AGENTS.md) | 项目约定 v0.4：环境、命名、红线、验收、已知坑、§9 评测基线 |
 | [`docs/weekly/week1.md`](weekly/week1.md) | 第 1 周复盘（工具与规范就位） |
 | [`docs/weekly/week2.md`](weekly/week2.md) | 第 2 周复盘（最小闭环，40 测试） |
 | [`docs/weekly/week3.md`](weekly/week3.md) | 第 3 周复盘（流式输出 + 上下文打包 + 代码块复制，116 测试） |
+| [`docs/weekly/week4.md`](weekly/week4.md) | 第 4 周复盘（代码审查：4 雷 5 次全检出 / 行号 100% / 误报 0，测试 116 → 280） |
 | [`docs/practice/W2-05-review.md`](practice/W2-05-review.md) | W2-05 代码审查记录（13 条 → 采纳 5 / 不采纳 8） |
 | [`docs/practice/W1-05-api-test.md`](practice/W1-05-api-test.md) | W1-05 接口验证记录 |
 | [`docs/practice/W3-01-sse-notes.md`](practice/W3-01-sse-notes.md) | W3-01 SSE 原始抓包分析与实现要点 |
