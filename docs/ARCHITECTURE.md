@@ -1,7 +1,7 @@
 # 项目说明与架构（从建项到当前）
 
 > 仓库：`unity-ai-editor-assistant`  
-> 最后更新：2026-12-29 ｜ 对应代码状态：`e839aba` ｜ 阶段：第 4 周进行中（W4-01 ~ W4-03 完成，共 247 个测试）  
+> 最后更新：2026-12-29 ｜ 对应代码状态：`1494d74` ｜ 阶段：第 4 周进行中（W4-01 ~ W4-04 完成，共 247 个测试）  
 > 维护约定：本文档只写**已经发生的事实**；每次任务收尾按 [§9 维护清单](#9-如何扩展本文档维护约定) 补充。新增/修改脚本、调用链、配置项、错误类型后必须同步本文件。
 
 ## 目录
@@ -49,6 +49,7 @@
 - **审查输入准备**（W4-01）：窗口「审查输入（W4-01）」区随 Project 选中自动显示当前 `.cs` 的文件名 / 总行数 / 字符数 / 带行号后的字符数与 token 估算，可折叠预览前 10 行带行号文本（每行 `N | 原文`，行号右对齐）；操作栏「审查选中脚本」按钮或菜单 `Tools/AI 助手/审查选中脚本` 读取选中脚本**全文**（不截断，带行号后超过 8,000 字符仅黄色提示）并在 Console 打印路径与行数；未选中 / 场景对象 / 文件夹 / 非 `.cs` / 读取失败时给出中文原因。
 - **审查请求与结构化解析**（W4-02）：点「审查选中脚本」或菜单 `Tools/AI 助手/审查选中脚本` 会用**审查专用 Prompt**（`ReviewPrompt.System`，1,145 字符：固定六类审查项 + 硬约束 + 纯 JSON 数组 Schema `line / severity / issue / suggestion`，最多 8 条；不受「使用 System Prompt」开关影响）流式请求模型，输出区实时显示原始回复；结束后 `ReviewResultParser` 容错解析（可剥 ` ``` ` 围栏与前后说明文字、逐条校验并跳过字段不全条目、容忍尾逗号与 `line` 字符形式、`severity` 中英文别名归一为高 / 中 / 低、`[]` 视为 0 条成功、记录行号越界条数），成功时输出区与 Console 给出 `共 N 条问题（高 X / 中 Y / 低 Z）` 并把结果缓存到 `_lastReviewResult`（`GetSortedIssues()` 按严重度→行号排好序，留给 W4-03 列表 UI）；解析失败**降级为纯文本**，保留原始回复并标注 `[降级显示] …` 与中文原因，不丢内容。
 - **审查结果列表与定位**（W4-03）：新增「审查结果（W4-03）」区，把解析出的问题按严重度（高 → 中 → 低、同行号升序）展示为可点击卡片（`【高】第 N 行 / 问题：… / 建议：…`，越界条目标注 `超出脚本范围`）；点击卡片或「定位」调用 `AssetDatabase.OpenAsset(script, line)` 打开脚本并跳到对应行（行号越界钳制到最后一行并提示；打开失败把 `路径:行号` 写入剪贴板兜底）；右侧「复制」把 `路径:行号 【严重度】 + 问题 + 建议` 写入剪贴板；解析降级 / 0 条 / 审查中各有提示，新审查与「清空」会重置列表。
+- **埋雷脚本评测基线**（W4-04）：`Assets/Scripts/Test/BadExample.cs`（26 行，4 雷：`_target` 未判空 L14、`Update` 每帧 `new List` L16、每帧 `GetComponent` L19、`public float moveSpeed` L8）已去掉泄露答案的「雷 N」/ 类头注释；用同一套 `ReviewPrompt.System` + `ReviewResultParser` 跑 5 次审查（`deepseek-chat`）：**4/4 雷全部检出（平均检出率 100%、行号 100% 精确）、误报 0、额外合理建议 1 条、解析降级 0**，记录见 `docs/practice/W4-04-eval-record.md`。
 - 失败可读：超时 / 网络 / 401 / 402 / 429 / 5xx / 解析失败 / 未配置 / 取消，分类给出中文提示。
 - 自动重试：对临时性错误按 1s、2s 退避重试，最多重试 2 次（共 3 次尝试）；流式下只在**尚未输出任何内容前**失败才重试。
 - 请求可停止：请求中主按钮变为「停止」，点击后下一帧中止 UnityWebRequest 并保留已输出内容，按钮恢复后可立即再次发送；关闭窗口自动取消。
@@ -108,7 +109,7 @@ unity-ai-editor-assistant/
 │  │  ├─ ReviewResultParserTests.cs # 48 个：正常数组 / 围栏 / 说明文字 / 各类降级 / 字段校验 / 行号容错 / severity 别名 / 排序与计数
 │  │  ├─ ReviewIssueLocatorTests.cs # 36 个：行号钳制 / 定位状态与日志 / 卡片与剪贴板文案 / 复制日志
 │  │  └─ AIAssistantWindowTests.cs  # 21 个：主按钮（5）+ 停止文案（2）+ 上下文日志（3）+ 复制日志（2）+ 审查日志与提示文案（9）
-│  ├─ Scripts/Test/BadExample.cs    # W4-01/W4-04：代码审查评测用埋雷脚本（4 个问题，注释标「雷 N」；运行时程序集）
+│  ├─ Scripts/Test/BadExample.cs    # W4-01/W4-04：代码审查评测用埋雷脚本（26 行，4 个雷；W4-04 已去掉答案注释；运行时程序集）
 │  └─ Scenes/SampleScene.unity      # 默认场景（未使用）
 ├─ Packages/manifest.json           # 包依赖（含 cursor 集成、test-framework 1.1.33）
 ├─ ProjectSettings/                 # Unity 工程设置（按红线不随意修改）
@@ -129,7 +130,8 @@ unity-ai-editor-assistant/
 │     ├─ W3-05-code-block-notes.md       # W3-05 代码块解析与一键复制：实现要点、验收与踩坑
 │     ├─ W4-01-review-input-notes.md     # W4-01 审查输入准备：行号规则、实测数据、验收与边界
 │     ├─ W4-02-review-prompt-notes.md    # W4-02 审查 Prompt 与输出 Schema：解析容错、降级策略、实测与边界
-│     └─ W4-03-review-list-notes.md      # W4-03 审查结果列表与定位：行号钳制、OpenAsset 跳行、复制与边界
+│     ├─ W4-03-review-list-notes.md      # W4-03 审查结果列表与定位：行号钳制、OpenAsset 跳行、复制与边界
+│     └─ W4-04-eval-record.md            # W4-04 埋雷脚本评测：答案表、评分口径、5 次结果、检出率与误报统计
 ├─ AGENTS.md                        # 项目约定 v0.3（AI 协作前必读）
 ├─ README.md                        # 仓库说明与入口
 ├─ .gitignore                       # 忽略 Library/Temp/Logs/UserSettings 等
@@ -143,7 +145,7 @@ unity-ai-editor-assistant/
 ## 4. 改动时间线（从建项开始）
 
 > 日期均为**实际提交日期**（与八周计划表里的「计划周日期」不同：第 2 周提前在 12-21 ~ 12-22 完成）。  
-> 统计：建项至今共 40 次提交（第 1 周 8 次 + 第 2 周前环境准备 3 次 + 第 2 周 10 次 + 文档与口径 2 次 + W3-01 2 次 + W3-02 2 次 + W3-03 2 次 + W3-04 2 次 + W3-05 2 次 + W3-06 1 次 + W4-01 2 次 + W4-02 2 次 + W4-03 2 次）。
+> 统计：建项至今共 42 次提交（第 1 周 8 次 + 第 2 周前环境准备 3 次 + 第 2 周 10 次 + 文档与口径 2 次 + W3-01 2 次 + W3-02 2 次 + W3-03 2 次 + W3-04 2 次 + W3-05 2 次 + W3-06 1 次 + W4-01 2 次 + W4-02 2 次 + W4-03 2 次 + W4-04 2 次）。
 
 ### 4.1 总览
 
@@ -154,7 +156,7 @@ unity-ai-editor-assistant/
 | 第 2 周（最小闭环） | 2026-12-21 ~ 12-22 | 10 | EditorWindow、LLMClient、超时/重试、Key 安全存储与设置页、Code Review 修复、周复盘（8 次任务提交 + 2 次口径修正提交） |
 | 本文档与口径 | 2026-12-22 | 2 | 新增 `docs/ARCHITECTURE.md` 并同步入口；周复盘模板不再统计工时 |
 | 第 3 周（交互升级，完成） | 2026-12-25 ~ 12-26 | 11 | W3-01 SSE 流式输出（`SseParser`、`SseDownloadHandler`、`SendChatStreamAsync`、逐字显示，测试 40 → 53）；W3-02 停止按钮与请求取消（主按钮「发送 / 停止 / 正在停止…」切换、停止耗时日志，测试 53 → 60）；W3-03 System Prompt 与固定输出结构（`SystemPrompt` 常量 + 请求体 system 消息 + 窗口开关与结构检查，测试 60 → 69）；W3-04 上下文打包（`ContextPacker` 读取选中脚本、8k 预算截断 + 换行回退、token 粗估、拼到 user message 前、窗口状态提示与截断警告，测试 69 → 96）；W3-05 代码块渲染与一键复制（`CodeBlockParser` 围栏分段、等宽自动折行 + helpBox + 标题栏 + 复制按钮、未闭合块可复制，测试 96 → 116）；W3-06 第 3 周复盘 `docs/weekly/week3.md` 与 `AGENTS.md` v0.3 |
-| 第 4 周（代码审查，进行中） | 2026-12-29 | 6 | W4-01 审查输入准备（`ScriptReviewInput` 读取选中 `.cs` 全文、行号前缀文本、行数与字符统计、窗口「审查输入」区与「审查选中脚本」按钮 / 菜单入口、`ContextPacker` 抽共用读取、`BadExample.cs` 埋雷素材，测试 116 → 146）；W4-02 审查 Prompt 与输出 Schema（`ReviewPrompt` 六类审查项 + JSON 数组 Schema、`CodeReviewResult` / `ReviewSeverity` 归一与排序、`ReviewResultParser` 容错解析与失败降级、窗口接入审查请求与统计日志，测试 146 → 211）；W4-03 审查结果列表 UI 与定位（`ReviewIssueLocator` 行号钳制 + 卡片 / 剪贴板 / 日志文案 + `AssetDatabase.OpenAsset` 跳行、窗口「审查结果」区可点击卡片 + 定位 / 复制 + 降级 / 0 条 / 审查中状态，测试 211 → 247） |
+| 第 4 周（代码审查，进行中） | 2026-12-29 | 8 | W4-01 审查输入准备（`ScriptReviewInput` 读取选中 `.cs` 全文、行号前缀文本、行数与字符统计、窗口「审查输入」区与「审查选中脚本」按钮 / 菜单入口、`ContextPacker` 抽共用读取、`BadExample.cs` 埋雷素材，测试 116 → 146）；W4-02 审查 Prompt 与输出 Schema（`ReviewPrompt` 六类审查项 + JSON 数组 Schema、`CodeReviewResult` / `ReviewSeverity` 归一与排序、`ReviewResultParser` 容错解析与失败降级、窗口接入审查请求与统计日志，测试 146 → 211）；W4-03 审查结果列表 UI 与定位（`ReviewIssueLocator` 行号钳制 + 卡片 / 剪贴板 / 日志文案 + `AssetDatabase.OpenAsset` 跳行、窗口「审查结果」区可点击卡片 + 定位 / 复制 + 降级 / 0 条 / 审查中状态，测试 211 → 247）；W4-04 埋雷脚本评测（`BadExample.cs` 去掉答案注释，5 次审查 4/4 雷全检出、平均检出率 100%、误报 0、记录 `W4-04-eval-record.md`） |
 
 ### 4.2 建项与第 1 周（2026-12-17 ~ 12-19）
 
@@ -225,8 +227,9 @@ unity-ai-editor-assistant/
 | `920e97f` | 12-29 14:58 | W4-01 | 审查输入准备：新增 `ScriptReviewInput.cs`（`NormalizeNewLines` 统一换行为 `\n`；`CountLines` 行数口径：空文本 0 行、末尾换行不额外算行；`BuildNumberedContent` 生成右对齐行号前缀（`N` + `\|` + 原文），空行只写 `N \|`；`Prepare` 产出 `ReviewInput`（路径 / 文件名 / 原文 / 带行号文本 / 行数 / 字符数 / token 粗估 / 超预算标记）；`FormatSummary` / `FormatLog` / `BuildPreview` 文案；`TryReadSelectedScript` 复用读取）；`ContextPacker` 抽出 `TryReadSelectedScriptText` 共用读盘与错误文案；窗口新增 `_reviewInput` / `_reviewError` / `_showReviewPreview`、`DrawReviewInputArea`（摘要 + 折叠预览前 10 行 + 未选中黄色提示）、「审查选中脚本」按钮、`PrepareReviewInput` 与菜单 `Tools/AI 助手/审查选中脚本`（`OpenWindow()` 复用；`minSize` 调至 440×460）；新增 `ScriptReviewInputTests` 30 个（累计 146）；同提交纳入运行时评测素材 `Assets/Scripts/Test/BadExample.cs`（4 雷：每帧 `new List`、每帧 `GetComponent`、`_target` 未判空、`public float moveSpeed`，每处带「雷 N」注释，发给模型审查前需去掉）；记录见 `docs/practice/W4-01-review-input-notes.md` | `ScriptReviewInput.cs`、`ContextPacker.cs`、`AIAssistantWindow.cs`、`ScriptReviewInputTests.cs`、`Assets/Scripts/Test/BadExample.cs`、`docs/practice/W4-01-review-input-notes.md` |
 | `0fe91e1` | 12-29 15:10 | W4-02 | 审查 Prompt 与输出 Schema：新增 `ReviewPrompt.cs`（`MaxIssues = 8`、`ReviewCategories` 六类审查项、四个 Schema 字段常量、`SampleOutput` 不泄露答案的样例、`System` 1,145 字符审查专用 Prompt（角色 / 六类审查项 / 硬约束：只报有把握·必须引用左侧行号·severity 仅高·中·低·各 ≤ 80 字·不猜上下文 / 纯 JSON 数组输出与 `[]` 约定）、`BuildUserMessage` 拼行号说明 + 路径 + 带行号全文）；新增 `CodeReviewResult.cs`（`ReviewSeverity.Normalize` 中英文别名归一 + `GetRank`、`ReviewIssue` 四字段、`CodeReviewResult` 成功 / 降级 / 原始回复保留 / `InvalidItemCount` / `LineOutOfRangeCount` / 各严重度计数 / `GetSortedIssues()` 插入排序按严重度→行号）；新增 `ReviewResultParser.cs`（746 行自包含最小 JSON 游标：字符串转义 `\uXXXX`、数字、嵌套跳过、容忍尾逗号；`TryExtractJsonArrayText` 剥围栏 + 括号配对提取数组；逐条校验丢弃非法条目、`line` 接受整数 / 整数值浮点 / 数字字符串、越界保留计数；`[]` 为成功 0 条；空回复 / 无数组 / 未闭合 / 语法错 / 全部不合格 → 降级并附中文原因）；窗口「审查选中脚本」按钮与菜单改为 `ReviewSelectedScript()` → `ReviewSelectedScriptAsync()` 真实发起审查请求（审查专用 System Prompt、不受「使用 System Prompt」开关影响、流式显示原始回复、成功后解析并缓存 `_lastReviewResult` / `_lastReviewedInput`、输出 `FormatReviewRequestLog` / `FormatReviewResultLog` / `FormatReviewOutputNotice`、支持停止与降级提示、`Clear()` 清空缓存）；新增 `ReviewPromptTests` 8 个 + `ReviewResultParserTests` 48 个 + `AIAssistantWindowTests` +9 个（累计 211）；记录见 `docs/practice/W4-02-review-prompt-notes.md` | `ReviewPrompt.cs`、`CodeReviewResult.cs`、`ReviewResultParser.cs`、`AIAssistantWindow.cs`、`ReviewPromptTests.cs`、`ReviewResultParserTests.cs`、`AIAssistantWindowTests.cs`、`docs/practice/W4-02-review-prompt-notes.md` |
 | `e839aba` | 12-29 17:10 | W4-03 | 审查结果列表与定位：新增 `ReviewIssueLocator.cs`（`LineTarget` + `ResolveTarget` 行号钳制 `[1, 总行数]` 并标记越界；`FormatLocation` / `FormatSeverityTag` / `FormatIssueCardText`（三行卡片文本、越界追加范围提示）/ `FormatIssueClipboardText`（`路径:行号 【严重度】 + 问题 + 建议`）/ `FormatCopyIssueLog` / `FormatLocateStatus` / `FormatLocateLog` / `FormatLocateFailedLog`；`TryOpenAtLine` 用 `AssetDatabase.LoadAssetAtPath<MonoScript>` + `AssetDatabase.OpenAsset(script, line)` 跳行，失败返回中文原因不抛异常）；窗口新增 `_sortedReviewIssues`（缓存 `GetSortedIssues()` 排序结果）/ `_reviewIssueScroll` / `_lastLocateStatus` / `_isReviewing` / `_copiedIssueIndex` / `_copiedIssueFlashUntil` / `_issueCardStyle`，`OnGUI` 在操作栏与输出区之间加 `DrawReviewResultArea()`（尚无 / 审查中 / 降级 / 0 条 / N 条五种状态；`DrawReviewIssueItem` 整张卡片是按钮 + 右侧「定位」「复制」；`LocateIssue` 用最近一次审查快照定位、失败复制位置兜底；`CopyIssue` 写剪贴板并 1.5 秒「已复制 ✓」；`ResetReviewResultState()` 供新审查与 `Clear()` 复用；`OnEditorUpdate` 同时处理两套复制提示；`FormatReviewOutputNotice` 多条提示改为「结果已显示在「审查结果」列表…」；`minSize` 调至 440×540）；新增 `ReviewIssueLocatorTests` 36 个 + 更新 `AIAssistantWindowTests` 1 个断言（累计 247）；记录见 `docs/practice/W4-03-review-list-notes.md` | `ReviewIssueLocator.cs`、`AIAssistantWindow.cs`、`ReviewIssueLocatorTests.cs`、`AIAssistantWindowTests.cs`、`docs/practice/W4-03-review-list-notes.md` |
+| `1494d74` | 12-29 17:55 | W4-04 | 埋雷脚本评测：`Assets/Scripts/Test/BadExample.cs` 删除类头 `///` 说明与 4 处 `// 雷 N：…` 注释（去掉答案泄漏，源码 33 → 26 行 / 673 字符；4 雷仍在：`public float moveSpeed` L8、`_target.position` 未判空 L14、`Update` 每帧 `new List` L16、`Update` 每帧 `GetComponent` L19）；用同一套 `ReviewPrompt.System` + `ReviewResultParser`（`deepseek-chat`，请求体同 `LLMClient`，`stream=false` 离线取整包）跑 5 次有效评测：4/4 雷每轮全检出（20/20 格，平均 100%）、行号 20/20 精确、无误报、额外合理建议 1 条（L22 `MovePosition` 物理帧时机 / `waypoints[0]` 冗余）、解析降级 0；记录见 `docs/practice/W4-04-eval-record.md` | `Assets/Scripts/Test/BadExample.cs`、`docs/practice/W4-04-eval-record.md` |
 
-**这一阶段要解决什么**：代码审查要模型指出「第 N 行有什么问题」，上下文必须**带行号、可核对**。W4-01 先把「读选中脚本全文 → 带行号文本 → 界面与 Console 可见」做实：选中 `Assets/Scripts/Test/BadExample.cs`（33 行、1,072 字符）时界面显示 `文件名 / 总行数 / 字符数 / 带行号后 1,231 字符（约 616 tokens）`，Console 打印 `[AI 助手] 审查输入：…`；行号格式固定为 `N | 原文`（右对齐、空行不带尾随空格），为 W4-02 的审查 Prompt 与 JSON `line` 字段提供稳定的行号口径。与 W3-04 的取舍不同：审查不截断（超过 8,000 字符只提示），截断 / 分段策略留到设计审查 Prompt 时再定。W4-02 把「让模型按格式答题」与「程序能可靠收卷」拆开做：审查 Prompt 固定六类审查项、硬约束与纯 JSON 数组 Schema（`line / severity / issue / suggestion`、最多 8 条、无问题返回 `[]`），并刻意不复用三节 Markdown 的 `SystemPrompt`、不受窗口开关影响；解析侧不用 `JsonUtility`（顶层数组限制、无法逐条校验），自写容错解析器：能剥围栏与说明文字、逐条跳过字段不全条目、`severity` 别名归一、`[]` 视为 0 条成功，只有找不到数组 / 截断 / 语法错 / 全部不合格才**降级为纯文本并保留原始回复**——实测 `BadExample.cs` 审查请求（带行号 1,231 + System Prompt 1,145 + user message 1,328 字符）估算约 1,237 tokens，模型正常返回时为结构化列表，超长被截断也不会丢内容。W4-03 再把「一堆文本」变成「可操作的清单」：窗口新增「审查结果」区，用 W4-02 的 `GetSortedIssues()` 顺序渲染可点击卡片（严重度 + 行号 + 问题 + 建议），点击卡片或「定位」用公开 API `AssetDatabase.OpenAsset(script, line)` 在外部脚本编辑器打开并跳行——行号越界钳制到最后一行并提示、打开失败把 `路径:行号` 写入剪贴板兜底；「复制」把问题按 `路径:行号 【严重度】 / 问题 / 建议` 写入剪贴板；解析降级 / 0 条 / 审查中各有提示。定位逻辑集中在 `ReviewIssueLocator`（纯函数 + 唯一 Unity 调用点），用 36 个单测锁定行号钳制与全部文案；测试 211 → 247。
+**这一阶段要解决什么**：代码审查要模型指出「第 N 行有什么问题」，上下文必须**带行号、可核对**。W4-01 先把「读选中脚本全文 → 带行号文本 → 界面与 Console 可见」做实：选中 `Assets/Scripts/Test/BadExample.cs`（33 行、1,072 字符）时界面显示 `文件名 / 总行数 / 字符数 / 带行号后 1,231 字符（约 616 tokens）`，Console 打印 `[AI 助手] 审查输入：…`；行号格式固定为 `N | 原文`（右对齐、空行不带尾随空格），为 W4-02 的审查 Prompt 与 JSON `line` 字段提供稳定的行号口径。与 W3-04 的取舍不同：审查不截断（超过 8,000 字符只提示），截断 / 分段策略留到设计审查 Prompt 时再定。W4-02 把「让模型按格式答题」与「程序能可靠收卷」拆开做：审查 Prompt 固定六类审查项、硬约束与纯 JSON 数组 Schema（`line / severity / issue / suggestion`、最多 8 条、无问题返回 `[]`），并刻意不复用三节 Markdown 的 `SystemPrompt`、不受窗口开关影响；解析侧不用 `JsonUtility`（顶层数组限制、无法逐条校验），自写容错解析器：能剥围栏与说明文字、逐条跳过字段不全条目、`severity` 别名归一、`[]` 视为 0 条成功，只有找不到数组 / 截断 / 语法错 / 全部不合格才**降级为纯文本并保留原始回复**——实测 `BadExample.cs` 审查请求（带行号 1,231 + System Prompt 1,145 + user message 1,328 字符）估算约 1,237 tokens，模型正常返回时为结构化列表，超长被截断也不会丢内容。W4-03 再把「一堆文本」变成「可操作的清单」：窗口新增「审查结果」区，用 W4-02 的 `GetSortedIssues()` 顺序渲染可点击卡片（严重度 + 行号 + 问题 + 建议），点击卡片或「定位」用公开 API `AssetDatabase.OpenAsset(script, line)` 在外部脚本编辑器打开并跳行——行号越界钳制到最后一行并提示、打开失败把 `路径:行号` 写入剪贴板兜底；「复制」把问题按 `路径:行号 【严重度】 / 问题 / 建议` 写入剪贴板；解析降级 / 0 条 / 审查中各有提示。定位逻辑集中在 `ReviewIssueLocator`（纯函数 + 唯一 Unity 调用点），用 36 个单测锁定行号钳制与全部文案；测试 211 → 247。W4-04 用评测替代「感觉能用」：先把 `BadExample.cs` 里的答案注释全部删掉（33 行 → 26 行，只留代码），用同一套 `ReviewPrompt.System` + `ReviewResultParser` 对干净脚本跑 5 次真实审查，按预先约定的评分口径逐条核对——4 个雷（`_target` 未判空 L14、每帧 `new List` L16、每帧 `GetComponent` L19、`public float moveSpeed` L8）在 5 轮中全部被检出（20/20，平均检出率 100%），行号 20/20 精确，0 误报，1 条额外合理建议（L22），0 次解析降级；这些数字成为后续改 Prompt / 换模型的回归基线。
 
 ---
 
@@ -988,7 +991,7 @@ CopyIssue(index, issue)
 | `Assets/Tests/Editor/ReviewPromptTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 112 | 审查 Prompt 角色 / 六类审查项 / 四个 Schema 字段 / 不猜 / 行号规则 / `[]` / 条数上限 / 样例可被解析器解析、`BuildUserMessage` | 8 |
 | `Assets/Tests/Editor/ReviewResultParserTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 454 | 正常数组 / 围栏 / 说明文字 / `[]` / 各类降级 / 缺字段丢弃 / 行号容错 / severity 别名 31 组 / 转义 / trim / 排序与计数 | 48 |
 | `Assets/Tests/Editor/ReviewIssueLocatorTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 311 | 行号钳制（范围内 / 越界末行 / 0 与负数首行 / 空脚本 / 首末行边界）、位置 / 严重度标记 / 卡片文本 / 剪贴板文本 / 复制日志 / 定位状态与日志 / 失败日志 | 36 |
-| `Assets/Scripts/Test/BadExample.cs` | 测试素材 | `UnityAiAssistant.Test` | 33 | W4-01/W4-04 代码审查评测用埋雷脚本（4 雷，注释标记「雷 N」；运行时程序集，不进入 Editor 测试） | — |
+| `Assets/Scripts/Test/BadExample.cs` | 测试素材 | `UnityAiAssistant.Test` | 26 | W4-01/W4-04 代码审查评测用埋雷脚本（4 雷：`public float moveSpeed` L8、`_target` 未判空 L14、每帧 `new List` L16、每帧 `GetComponent` L19；W4-04 已去掉答案注释；运行时程序集，不进入 Editor 测试） | — |
 | `docs/practice/w1-05-ask.ps1` / `.sh` | 练习脚本 | — | — | W1-05 手动 curl 测试（不参与 Unity 编译） | — |
 | `docs/practice/W1-04-review-sample.cs` | 练习素材 | — | — | W1-04 审查练习用坏代码（不参与编译） | — |
 
@@ -1307,7 +1310,8 @@ CopyIssue(index, issue)
 | `docs/practice/W4-01-review-input-notes.md` | W4-01 审查输入准备：行号与行数口径、`BadExample.cs` 实测（33 行 / 1,072 字符 / 带行号 1,231 字符 / 约 616 tokens）、验收步骤与设计取舍 |
 | `docs/practice/W4-02-review-prompt-notes.md` | W4-02 审查 Prompt 与输出 Schema：六类审查项、JSON 字段与容错 / 降级规则、`BadExample.cs` 请求估算（1,237 tokens）、验收步骤与设计取舍 |
 | `docs/practice/W4-03-review-list-notes.md` | W4-03 审查结果列表与定位：`ReviewIssueLocator` 行号钳制与文案、`AssetDatabase.OpenAsset` 跳行、卡片 / 复制交互、验收步骤与边界 |
-| `Assets/Scripts/Test/BadExample.cs` | W4-01/W4-04 代码审查评测用埋雷脚本（运行时程序集）：4 雷 = `Update` 每帧 `new List`、每帧 `GetComponent`、`_target` 未判空、`public float moveSpeed` 命名 / 可见性；每处带「雷 N」注释，**发给模型审查前需去掉** |
+| `docs/practice/W4-04-eval-record.md` | W4-04 埋雷脚本评测记录：去注释后 26 行版本答案表与评分口径、5 次评测结果（平均检出率 100% / 误报 0 / 行号 100% 精确）、逐轮问题明细与复现步骤 |
+| `Assets/Scripts/Test/BadExample.cs` | W4-01/W4-04 代码审查评测用埋雷脚本（运行时程序集，当前 26 行 / 673 字符）：4 雷 = `public float moveSpeed` 命名 / 可见性（L8）、`_target` 未判空（L14）、`Update` 每帧 `new List`（L16）、每帧 `GetComponent`（L19）；**W4-04 已去掉「雷 N」/ 类头答案注释，后续不要加回** |
 
 ### 7.9 `SseParser.cs`（SSE 增量解析器）
 
@@ -1878,6 +1882,7 @@ data: [DONE]
 | [`docs/practice/W4-01-review-input-notes.md`](practice/W4-01-review-input-notes.md) | W4-01 审查输入准备：行号规则、`BadExample.cs` 实测、验收与边界 |
 | [`docs/practice/W4-02-review-prompt-notes.md`](practice/W4-02-review-prompt-notes.md) | W4-02 审查 Prompt 与输出 Schema：解析容错、降级策略、实测与边界 |
 | [`docs/practice/W4-03-review-list-notes.md`](practice/W4-03-review-list-notes.md) | W4-03 审查结果列表与定位：行号钳制、OpenAsset 跳行、卡片 / 复制交互与边界 |
+| [`docs/practice/W4-04-eval-record.md`](practice/W4-04-eval-record.md) | W4-04 埋雷脚本评测：5 次结果、检出率 100%、误报 0、逐轮明细与复现步骤 |
 
 ### 10.2 术语表
 
