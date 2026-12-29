@@ -214,7 +214,7 @@ namespace UnityAiAssistant.Editor.Tests
         }
 
         [Test]
-        public void FormatReviewOutputNotice_SuccessWithIssues_ReportsCountsAndW403Hint()
+        public void FormatReviewOutputNotice_SuccessWithIssues_ReportsCountsAndResultListHint()
         {
             CodeReviewResult result = ReviewResultParser.Parse(
                 "[{\"line\": 1, \"severity\": \"高\", \"issue\": \"a\", \"suggestion\": \"s\"}," +
@@ -223,7 +223,8 @@ namespace UnityAiAssistant.Editor.Tests
             string notice = AIAssistantWindow.FormatReviewOutputNotice(result);
 
             StringAssert.Contains("[审查结果] 解析成功：共 2 条问题（高 1 / 中 0 / 低 1）", notice);
-            StringAssert.Contains("W4-03", notice);
+            StringAssert.Contains("结果已显示在「审查结果」列表（按严重度排序）", notice);
+            StringAssert.Contains("点击条目可定位到脚本行", notice);
         }
 
         [Test]

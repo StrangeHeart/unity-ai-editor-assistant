@@ -29,6 +29,10 @@ namespace UnityAiAssistant.Editor.UI
     /// W4-02 起「审查选中脚本」按钮 / 菜单会真正发起审查请求：使用审查专用 Prompt（固定六类审查项 + 纯 JSON 数组 Schema），
     /// 流式显示原始回复后由 <see cref="ReviewResultParser"/> 解析为结构化问题列表——成功在输出区与 Console 给出统计，
     /// 失败保留原始回复并标注「降级显示」；结构化结果缓存在窗口里供 W4-03 的列表 UI 与点击定位使用。
+    /// W4-03 起新增「审查结果」区：把最近一次解析成功的问题按严重度排序（高 → 中 → 低、同行号升序）显示为可点击卡片，
+    /// 点击卡片或「定位」用 <see cref="AssetDatabase.OpenAsset(UnityEngine.Object, int)"/> 打开脚本并跳到对应行
+    /// （行号越界钳制到最后一行并提示，打开失败把位置写入剪贴板兜底），「复制」把「路径:行号 + 问题 + 建议」写入剪贴板；
+    /// 解析失败 / 0 条 / 审查中给出对应提示。
     /// </summary>
     public class AIAssistantWindow : EditorWindow
     {
@@ -95,6 +99,27 @@ namespace UnityAiAssistant.Editor.UI
         /// <summary>W4-02：最近一次审查对应的输入快照（脚本路径 / 总行数），与 <see cref="_lastReviewResult"/> 配对。</summary>
         private ScriptReviewInput.ReviewInput _lastReviewedInput;
 
+        /// <summary>W4-03：最近一次审查的问题列表（已按严重度 → 行号排序并缓存，避免 OnGUI 每帧重新排序分配）。</summary>
+        private List<ReviewIssue> _sortedReviewIssues = new List<ReviewIssue>();
+
+        /// <summary>W4-03：审查结果列表的滚动位置（新一次审查 / 清空时回到顶部）。</summary>
+        private Vector2 _reviewIssueScroll;
+
+        /// <summary>W4-03：最近一次定位的结果提示（显示在问题列表下方；新一次审查 / 清空时清掉）。</summary>
+        private string _lastLocateStatus;
+
+        /// <summary>W4-03：是否正在执行审查请求（用于问题列表区显示「正在审查…」而不是「尚无审查结果」）。</summary>
+        private bool _isReviewing;
+
+        /// <summary>W4-03：刚点击「复制」的问题在排序后列表中的下标（0 起；-1 表示无），用于按钮短暂显示「已复制 ✓」。</summary>
+        private int _copiedIssueIndex = -1;
+
+        /// <summary>W4-03：「已复制 ✓」提示的截止时间（EditorApplication.timeSinceStartup 秒）。</summary>
+        private double _copiedIssueFlashUntil;
+
+        /// <summary>W4-03：问题卡片按钮样式（首次绘制时基于 GUI.skin.button 创建并缓存，保留按钮悬停 / 点击反馈）。</summary>
+        private GUIStyle _issueCardStyle;
+
         /// <summary>「点击停止 → 请求真正结束」的计时器，仅用于 Console 日志验证 1 秒内结束。</summary>
         private System.Diagnostics.Stopwatch _stopStopwatch;
 
@@ -131,8 +156,8 @@ namespace UnityAiAssistant.Editor.UI
         internal static AIAssistantWindow OpenWindow()
         {
             AIAssistantWindow window = GetWindow<AIAssistantWindow>(WindowTitle);
-            // W4-01 起窗口多了「审查输入」区，最小高度相应调高，避免输出区被挤得只剩一条缝。
-            window.minSize = new Vector2(440f, 460f);
+            // W4-01 起窗口多了「审查输入」区、W4-03 起又多了「审查结果」列表，最小高度相应调高，避免输出区被挤得只剩一条缝。
+            window.minSize = new Vector2(440f, 540f);
             window.Show();
             return window;
         }
@@ -143,6 +168,7 @@ namespace UnityAiAssistant.Editor.UI
             DrawInputArea();
             DrawReviewInputArea();
             DrawActionBar();
+            DrawReviewResultArea();
             DrawOutputArea();
         }
 
@@ -250,6 +276,9 @@ namespace UnityAiAssistant.Editor.UI
                 return;
             }
 
+            // W4-03：新一次审查开始（含配置校验失败）先清掉上一次的问题列表 / 定位提示，避免旧脚本的问题残留造成误解。
+            ResetReviewResultState();
+
             LLMConfig config = LLMConfig.Load();
             ScriptReviewInput.ReviewInput input = _reviewInput;
             if (!config.IsValid)
@@ -261,9 +290,9 @@ namespace UnityAiAssistant.Editor.UI
             string userMessage = ReviewPrompt.BuildUserMessage(input);
 
             _isSending = true;
+            _isReviewing = true;
             _stopRequested = false;
             _stopStopwatch = null;
-            _lastReviewResult = null;
             _lastReviewedInput = input;
             _requestCts = new CancellationTokenSource();
 
@@ -311,6 +340,8 @@ namespace UnityAiAssistant.Editor.UI
                     // W4-02 验收依据：模型原始回复能解析成结构化问题列表；失败时保留原文并标注降级。
                     CodeReviewResult review = ReviewResultParser.Parse(result.Content, input.LineCount);
                     _lastReviewResult = review;
+                    // W4-03：排序结果缓存一次（高 → 中 → 低、同行号升序），列表 UI 直接遍历，不在 OnGUI 每帧重新排序。
+                    _sortedReviewIssues = review.IsSuccess ? review.GetSortedIssues() : new List<ReviewIssue>();
                     Debug.Log(FormatReviewResultLog(review));
 
                     AppendOutput($"{separator}{FormatReviewOutputNotice(review)}\n");
@@ -346,6 +377,7 @@ namespace UnityAiAssistant.Editor.UI
                 CancellationTokenSource cts = _requestCts;
                 _requestCts = null;
                 _isSending = false;
+                _isReviewing = false;
                 _stopRequested = false;
                 _stopStopwatch = null;
                 cts?.Dispose();
@@ -376,6 +408,9 @@ namespace UnityAiAssistant.Editor.UI
                 "「审查输入」区（W4-01）：显示选中 .cs 的文件名 / 总行数 / 字符数，可展开预览带行号文本（`N | 原文`）。\n" +
                 "点「审查选中脚本」或菜单 Tools/AI 助手/审查选中脚本 会用审查专用 Prompt 发起请求（固定六类审查项，要求返回 JSON 数组 " +
                 "line / severity / issue / suggestion）；解析成功在输出区与 Console 给出统计，解析失败保留原始回复并标注「降级显示」。\n" +
+                "「审查结果」区（W4-03）：把解析出的问题按严重度（高 → 中 → 低、同行号升序）显示为可点击列表；点击条目或「定位」用 " +
+                "AssetDatabase.OpenAsset 打开脚本并跳到对应行（行号越界时定位到最后一行并提示；打开失败把位置写入剪贴板兜底），" +
+                "右侧「复制」把 `路径:行号 + 问题 + 建议` 写入剪贴板；解析失败 / 0 条时给出对应说明。\n" +
                 "Key 来源（环境变量 / 临时输入 / 仓库外本地配置）见左侧「设置…」；请求体与结果打印到 Console。",
                 MessageType.Info);
             EditorGUILayout.Space(4f);
@@ -543,6 +578,223 @@ namespace UnityAiAssistant.Editor.UI
             EditorGUILayout.Space(4f);
         }
 
+        /// <summary>
+        /// W4-03：审查结果区——把最近一次审查解析出的问题按严重度排序展示为可点击列表。
+        /// 五种状态：尚无结果 / 正在审查 / 解析降级（提示看下方原文）/ 0 条问题 / 有 N 条问题。
+        /// 有结果时：每条卡片显示「严重度 + 行号 + 问题 + 建议」，点击卡片或「定位」调用
+        /// <see cref="ReviewIssueLocator.TryOpenAtLine"/>（AssetDatabase.OpenAsset）打开脚本并跳到对应行，
+        /// 「复制」把「路径:行号 + 问题 + 建议」写入剪贴板；行号越界 / 打开失败的结果提示显示在列表下方。
+        /// </summary>
+        private void DrawReviewResultArea()
+        {
+            EditorGUILayout.LabelField("审查结果（W4-03）", EditorStyles.boldLabel);
+
+            if (_lastReviewResult == null)
+            {
+                string hint = _isReviewing
+                    ? "（正在审查，完成后在此显示问题列表…）"
+                    : "（尚无审查结果：选中 .cs 后点击「审查选中脚本」，问题列表会按严重度显示在这里）";
+                EditorGUILayout.LabelField(hint, EditorStyles.wordWrappedMiniLabel);
+                EditorGUILayout.Space(4f);
+                return;
+            }
+
+            if (_lastReviewResult.IsFallback)
+            {
+                EditorGUILayout.HelpBox(
+                    $"结构化解析失败（{_lastReviewResult.Error}），已按纯文本显示在下方输出区；无法生成可点击问题列表，可重试或直接看原文。",
+                    MessageType.Warning);
+                EditorGUILayout.Space(4f);
+                return;
+            }
+
+            if (_sortedReviewIssues.Count == 0)
+            {
+                EditorGUILayout.HelpBox(
+                    $"审查完成：{GetReviewedFileName()} 未发现问题（模型返回空数组 []）。",
+                    MessageType.Info);
+                EditorGUILayout.Space(4f);
+                return;
+            }
+
+            EditorGUILayout.LabelField(
+                $"{GetReviewedFileName()}：共 {_sortedReviewIssues.Count} 条问题，按严重度（高 → 中 → 低、同行号升序）排序。" +
+                "点击条目或「定位」打开脚本并跳到对应行；「复制」写入剪贴板。",
+                EditorStyles.wordWrappedMiniLabel);
+
+            // 问题条数上限 8（Prompt 约束），高度随条数自适应并封顶，超出在列表内滚动，避免挤压下方输出区。
+            float listHeight = Mathf.Clamp(_sortedReviewIssues.Count * 84f + 8f, 100f, 260f);
+            using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
+            {
+                // 使用默认样式滚动（不传自定义滚动条样式），避免 DarkSkin 下 horizontalscrollbardownbutton 找不到的警告。
+                _reviewIssueScroll = EditorGUILayout.BeginScrollView(_reviewIssueScroll, GUILayout.Height(listHeight));
+                for (int i = 0; i < _sortedReviewIssues.Count; i++)
+                {
+                    DrawReviewIssueItem(i, _sortedReviewIssues[i]);
+                }
+
+                EditorGUILayout.EndScrollView();
+            }
+
+            if (!string.IsNullOrEmpty(_lastLocateStatus))
+            {
+                EditorGUILayout.LabelField(_lastLocateStatus, EditorStyles.wordWrappedMiniLabel);
+            }
+
+            EditorGUILayout.Space(4f);
+        }
+
+        /// <summary>最近一次审查对应的脚本文件名（供结果区标题与提示使用，不随 Project 窗口选中项变化）。</summary>
+        private string GetReviewedFileName()
+        {
+            if (_lastReviewedInput == null)
+            {
+                return "（未知脚本）";
+            }
+
+            return string.IsNullOrEmpty(_lastReviewedInput.FileName)
+                ? _lastReviewedInput.AssetPath ?? "（未知脚本）"
+                : _lastReviewedInput.FileName;
+        }
+
+        /// <summary>
+        /// W4-03：绘制一条问题——左侧整块卡片是按钮（点击即定位，多行自动折行、高度按宽度预算），
+        /// 右侧窄列是「定位」「复制」两个明确入口（复制点击后短暂显示「已复制 ✓」）。
+        /// 定位用的是最近一次审查的脚本快照（<see cref="_lastReviewedInput"/>），而不是当前 Project 选中项，
+        /// 避免审查后切换选中导致跳到别的文件。
+        /// </summary>
+        private void DrawReviewIssueItem(int index, ReviewIssue issue)
+        {
+            int scriptLineCount = _lastReviewedInput != null ? _lastReviewedInput.LineCount : 0;
+            string cardText = ReviewIssueLocator.FormatIssueCardText(issue, scriptLineCount);
+            GUIStyle cardStyle = GetIssueCardStyle();
+            // 扣掉左右留白、滚动条与右侧按钮列后按略窄宽度估算高度，宁可多留一行也不裁掉建议文本。
+            float availableWidth = Mathf.Max(120f, EditorGUIUtility.currentViewWidth - 160f);
+            float cardHeight = Mathf.Max(48f, cardStyle.CalcHeight(new GUIContent(cardText), availableWidth) + 12f);
+
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                if (GUILayout.Button(cardText, cardStyle, GUILayout.Height(cardHeight), GUILayout.ExpandWidth(true)))
+                {
+                    LocateIssue(issue);
+                }
+
+                using (new EditorGUILayout.VerticalScope(GUILayout.Width(68f)))
+                {
+                    if (GUILayout.Button("定位", GUILayout.Height(22f)))
+                    {
+                        LocateIssue(issue);
+                    }
+
+                    bool copied = _copiedIssueIndex == index && EditorApplication.timeSinceStartup < _copiedIssueFlashUntil;
+                    if (GUILayout.Button(copied ? "已复制 ✓" : "复制", GUILayout.Height(22f)))
+                    {
+                        CopyIssue(index, issue);
+                    }
+                }
+            }
+
+            EditorGUILayout.Space(2f);
+        }
+
+        /// <summary>
+        /// W4-03：问题卡片按钮样式（首次绘制时基于 GUI.skin.button 创建并缓存）——多行、自动折行、左上对齐、纯文本；
+        /// 基于皮肤按钮样式保留悬停 / 点击反馈，让整张卡片可见即可点。
+        /// </summary>
+        private GUIStyle GetIssueCardStyle()
+        {
+            if (_issueCardStyle != null)
+            {
+                return _issueCardStyle;
+            }
+
+            _issueCardStyle = new GUIStyle(GUI.skin.button)
+            {
+                wordWrap = true,
+                richText = false,
+                alignment = TextAnchor.UpperLeft,
+                fontSize = 12,
+                padding = new RectOffset(8, 8, 6, 6),
+                margin = new RectOffset(0, 0, 2, 2),
+                clipping = TextClipping.Clip,
+            };
+            return _issueCardStyle;
+        }
+
+        /// <summary>
+        /// W4-03：点击问题条目 / 「定位」——用最近一次审查的脚本快照定位：
+        /// 行号在范围内直接打开并跳转；超出脚本总行数时钳制到最后一行并提示；
+        /// 打开失败（脚本被删 / 改名 / 外部编辑器未配置）把「路径:行号」写入剪贴板兜底，仍可手动跳转。
+        /// </summary>
+        private void LocateIssue(ReviewIssue issue)
+        {
+            if (_lastReviewedInput == null || issue == null)
+            {
+                return;
+            }
+
+            string assetPath = _lastReviewedInput.AssetPath;
+            bool opened = ReviewIssueLocator.TryOpenAtLine(
+                assetPath,
+                issue.Line,
+                _lastReviewedInput.LineCount,
+                out ReviewIssueLocator.LineTarget target,
+                out string error);
+            if (opened)
+            {
+                _lastLocateStatus = ReviewIssueLocator.FormatLocateStatus(assetPath, target);
+                Debug.Log(ReviewIssueLocator.FormatLocateLog(assetPath, target));
+            }
+            else
+            {
+                // 兜底位置：能钳制到有效行就用钳制后的行号，否则用模型给的原行号。
+                int clipboardLine = target.CanLocate ? target.TargetLine : issue.Line;
+                string location = ReviewIssueLocator.FormatLocation(assetPath, clipboardLine);
+                EditorGUIUtility.systemCopyBuffer = location;
+                _lastLocateStatus = $"定位失败：{error}；已把位置 {location} 复制到剪贴板。";
+                Debug.LogWarning(ReviewIssueLocator.FormatLocateFailedLog(assetPath, clipboardLine, error));
+            }
+
+            Repaint();
+        }
+
+        /// <summary>
+        /// W4-03：把问题（路径:行号 + 严重度 + 问题 + 建议）写入剪贴板，按钮短暂显示「已复制 ✓」并打 Console 验收日志。
+        /// 位置用的是最近一次审查的脚本路径与问题行号（不依赖当前 Project 选中项）。
+        /// </summary>
+        private void CopyIssue(int index, ReviewIssue issue)
+        {
+            if (_lastReviewedInput == null || issue == null)
+            {
+                return;
+            }
+
+            string assetPath = _lastReviewedInput.AssetPath;
+            string clipboardText = ReviewIssueLocator.FormatIssueClipboardText(assetPath, issue);
+            if (clipboardText.Length == 0)
+            {
+                return;
+            }
+
+            EditorGUIUtility.systemCopyBuffer = clipboardText;
+            _copiedIssueIndex = index;
+            _copiedIssueFlashUntil = EditorApplication.timeSinceStartup + 1.5;
+            Debug.Log(ReviewIssueLocator.FormatCopyIssueLog(assetPath, issue));
+            Repaint();
+        }
+
+        /// <summary>W4-03：清空审查结果相关缓存（问题列表、滚动、定位提示、复制提示），供新一次审查与「清空」复用。</summary>
+        private void ResetReviewResultState()
+        {
+            _lastReviewResult = null;
+            _lastReviewedInput = null;
+            _sortedReviewIssues = new List<ReviewIssue>();
+            _reviewIssueScroll = Vector2.zero;
+            _lastLocateStatus = null;
+            _copiedIssueIndex = -1;
+            _copiedIssueFlashUntil = 0;
+        }
+
         private void DrawOutputArea()
         {
             EditorGUILayout.LabelField("输出", EditorStyles.boldLabel);
@@ -706,18 +958,31 @@ namespace UnityAiAssistant.Editor.UI
             return $"[AI 助手] 已复制代码块 #{index}（{CodeBlockParser.GetLanguageDisplayName(block.Language)}，{content.Length} 字符）到剪贴板。";
         }
 
-        /// <summary>W3-05：等「已复制 ✓」提示过期（1.5 秒）后清除状态并重绘一次，恢复按钮文案为「复制代码」。</summary>
+        /// <summary>
+        /// W3-05 / W4-03：等「已复制 ✓」提示过期（1.5 秒）后清除状态并重绘一次，恢复按钮文案为「复制代码」/「复制」。
+        /// 同时处理代码块复制与问题复制两套提示。
+        /// </summary>
         private void OnEditorUpdate()
         {
-            if (_copiedCodeIndex < 0)
-            {
-                return;
-            }
+            double now = EditorApplication.timeSinceStartup;
+            bool needsRepaint = false;
 
-            if (EditorApplication.timeSinceStartup >= _copiedFlashUntil)
+            if (_copiedCodeIndex >= 0 && now >= _copiedFlashUntil)
             {
                 _copiedCodeIndex = -1;
                 _copiedFlashUntil = 0;
+                needsRepaint = true;
+            }
+
+            if (_copiedIssueIndex >= 0 && now >= _copiedIssueFlashUntil)
+            {
+                _copiedIssueIndex = -1;
+                _copiedIssueFlashUntil = 0;
+                needsRepaint = true;
+            }
+
+            if (needsRepaint)
+            {
                 Repaint();
             }
         }
@@ -847,7 +1112,7 @@ namespace UnityAiAssistant.Editor.UI
         /// <summary>
         /// W4-02：审查结束后追加到输出区的结构化摘要（纯逻辑，便于单测）。
         /// - 成功且 0 条：`[审查结果] 解析成功：未发现问题（模型返回空数组 []）。`
-        /// - 成功有 N 条：`[审查结果] 解析成功：共 N 条问题（高 X / 中 Y / 低 Z）；[…] ；结果已缓存，W4-03 将展示为可点击列表。`
+        /// - 成功有 N 条：`[审查结果] 解析成功：共 N 条问题（高 X / 中 Y / 低 Z）；[…] ；结果已显示在「审查结果」列表（按严重度排序），点击条目可定位到脚本行。`
         /// - 降级：`[降级显示] 结构化解析失败（原因），已按纯文本保留上面的原始回复；请查看原文或重试。`
         /// </summary>
         internal static string FormatReviewOutputNotice(CodeReviewResult result)
@@ -889,7 +1154,7 @@ namespace UnityAiAssistant.Editor.UI
                     .Append(" 条（脚本共 ").Append(result.MaxLine).Append(" 行）");
             }
 
-            builder.Append("；结果已缓存，W4-03 将展示为可点击列表。");
+            builder.Append("；结果已显示在「审查结果」列表（按严重度排序），点击条目可定位到脚本行。");
             return builder.ToString();
         }
 
@@ -1087,7 +1352,7 @@ namespace UnityAiAssistant.Editor.UI
             Repaint();
         }
 
-        /// <summary>清空输入与输出区域（含代码块分段、复制提示状态与最近一次审查结果）。</summary>
+        /// <summary>清空输入与输出区域（含代码块分段、复制提示状态、最近一次审查结果与问题列表/定位提示）。</summary>
         private void Clear()
         {
             _inputText = string.Empty;
@@ -1095,8 +1360,7 @@ namespace UnityAiAssistant.Editor.UI
             _outputSegments = new List<CodeBlockParser.OutputSegment>();
             _copiedCodeIndex = -1;
             _copiedFlashUntil = 0;
-            _lastReviewResult = null;
-            _lastReviewedInput = null;
+            ResetReviewResultState();
             _outputScroll = Vector2.zero;
             GUI.FocusControl(null);
             Repaint();
