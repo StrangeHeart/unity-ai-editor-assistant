@@ -71,3 +71,6 @@ Thumbs.db
 .env.*
 appsettings.local.json
 secrets/
+
+# 审查报告导出产物（W4-05：写到项目根目录，属于导出文件，不入库）
+/review-report*.md

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -33,6 +34,10 @@ namespace UnityAiAssistant.Editor.UI
     /// 点击卡片或「定位」用 <see cref="AssetDatabase.OpenAsset(UnityEngine.Object, int)"/> 打开脚本并跳到对应行
     /// （行号越界钳制到最后一行并提示，打开失败把位置写入剪贴板兜底），「复制」把「路径:行号 + 问题 + 建议」写入剪贴板；
     /// 解析失败 / 0 条 / 审查中给出对应提示。
+    /// W4-05 起「审查结果」下方新增报告导出：「导出报告 (.md)」把问题清单 + 修复前后对比建议写入项目根目录
+    /// （`review-report-yyyyMMdd-HHmmss.md` 并同步刷新 `review-report.md`），「复制报告」/「复制问题清单」把
+    /// Markdown 写入剪贴板；文案与拼装由 <see cref="ReviewReportBuilder"/> 纯函数生成，落盘由
+    /// <see cref="ReviewReportWriter"/> 负责，导出成功 / 失败在窗口状态行与 Console 给出结果。
     /// </summary>
     public class AIAssistantWindow : EditorWindow
     {
@@ -120,6 +125,22 @@ namespace UnityAiAssistant.Editor.UI
         /// <summary>W4-03：问题卡片按钮样式（首次绘制时基于 GUI.skin.button 创建并缓存，保留按钮悬停 / 点击反馈）。</summary>
         private GUIStyle _issueCardStyle;
 
+        /// <summary>W4-05：最近一次审查使用的模型名（来自本次请求的配置，写进报告元信息；与审查结果配对，清空 / 新审查时重置）。</summary>
+        private string _lastReviewModel;
+
+        /// <summary>W4-05：最近一次报告导出 / 复制的状态提示（显示在导出按钮下方；新审查 / 清空时清掉）。</summary>
+        private string _lastReviewExportStatus;
+
+        /// <summary>W4-05：刚点击的导出类按钮（0 无 / 1 复制报告 / 2 复制问题清单），用于按钮短暂显示「已复制 ✓」。</summary>
+        private int _copiedExportKind;
+
+        /// <summary>W4-05：「已复制 ✓」提示的截止时间（EditorApplication.timeSinceStartup 秒）。</summary>
+        private double _copiedExportFlashUntil;
+
+        private const int CopiedExportNone = 0;
+        private const int CopiedExportReport = 1;
+        private const int CopiedExportIssueList = 2;
+
         /// <summary>「点击停止 → 请求真正结束」的计时器，仅用于 Console 日志验证 1 秒内结束。</summary>
         private System.Diagnostics.Stopwatch _stopStopwatch;
 
@@ -156,8 +177,9 @@ namespace UnityAiAssistant.Editor.UI
         internal static AIAssistantWindow OpenWindow()
         {
             AIAssistantWindow window = GetWindow<AIAssistantWindow>(WindowTitle);
-            // W4-01 起窗口多了「审查输入」区、W4-03 起又多了「审查结果」列表，最小高度相应调高，避免输出区被挤得只剩一条缝。
-            window.minSize = new Vector2(440f, 540f);
+            // W4-01 起窗口多了「审查输入」区、W4-03 起又多了「审查结果」列表、W4-05 起再多了报告导出按钮行，
+            // 最小高度相应调高，避免输出区被挤得只剩一条缝。
+            window.minSize = new Vector2(440f, 580f);
             window.Show();
             return window;
         }
@@ -294,6 +316,8 @@ namespace UnityAiAssistant.Editor.UI
             _stopRequested = false;
             _stopStopwatch = null;
             _lastReviewedInput = input;
+            // W4-05：记录本次审查的模型名，导出报告时写进元信息（配置在请求发出前已校验有效）。
+            _lastReviewModel = config.Model;
             _requestCts = new CancellationTokenSource();
 
             // 验收依据：先打印审查输入日志（与 W4-01 同口径），再打印本次审查请求的 Prompt 与 token 粗估。
@@ -411,6 +435,9 @@ namespace UnityAiAssistant.Editor.UI
                 "「审查结果」区（W4-03）：把解析出的问题按严重度（高 → 中 → 低、同行号升序）显示为可点击列表；点击条目或「定位」用 " +
                 "AssetDatabase.OpenAsset 打开脚本并跳到对应行（行号越界时定位到最后一行并提示；打开失败把位置写入剪贴板兜底），" +
                 "右侧「复制」把 `路径:行号 + 问题 + 建议` 写入剪贴板；解析失败 / 0 条时给出对应说明。\n" +
+                "报告导出（W4-05）：审查结果下方「导出报告 (.md)」把问题清单 + 修复前后对比写入项目根目录" +
+                "（review-report-时间戳.md 并同步刷新 review-report.md）；「复制报告」/「复制问题清单」把 Markdown 写入剪贴板" +
+                "（「修复后」是模型建议方向，需人工核对后再改代码）。\n" +
                 "Key 来源（环境变量 / 临时输入 / 仓库外本地配置）见左侧「设置…」；请求体与结果打印到 Console。",
                 MessageType.Info);
             EditorGUILayout.Space(4f);
@@ -584,6 +611,8 @@ namespace UnityAiAssistant.Editor.UI
         /// 有结果时：每条卡片显示「严重度 + 行号 + 问题 + 建议」，点击卡片或「定位」调用
         /// <see cref="ReviewIssueLocator.TryOpenAtLine"/>（AssetDatabase.OpenAsset）打开脚本并跳到对应行，
         /// 「复制」把「路径:行号 + 问题 + 建议」写入剪贴板；行号越界 / 打开失败的结果提示显示在列表下方。
+        /// W4-05 起列表下方增加「导出报告 (.md)」「复制报告」「复制问题清单」：
+        /// 导出把问题清单 + 修复前后对比写入项目根目录（时间戳文件 + 固定名 review-report.md），复制写入剪贴板。
         /// </summary>
         private void DrawReviewResultArea()
         {
@@ -619,7 +648,7 @@ namespace UnityAiAssistant.Editor.UI
 
             EditorGUILayout.LabelField(
                 $"{GetReviewedFileName()}：共 {_sortedReviewIssues.Count} 条问题，按严重度（高 → 中 → 低、同行号升序）排序。" +
-                "点击条目或「定位」打开脚本并跳到对应行；「复制」写入剪贴板。",
+                "点击条目或「定位」打开脚本并跳到对应行；「复制」写入剪贴板；下方可导出或复制完整报告。",
                 EditorStyles.wordWrappedMiniLabel);
 
             // 问题条数上限 8（Prompt 约束），高度随条数自适应并封顶，超出在列表内滚动，避免挤压下方输出区。
@@ -641,7 +670,44 @@ namespace UnityAiAssistant.Editor.UI
                 EditorGUILayout.LabelField(_lastLocateStatus, EditorStyles.wordWrappedMiniLabel);
             }
 
+            // W4-05：报告导出 / 复制入口（只有解析成功且有 N 条问题时才显示——无问题时没有可导出的报告）。
+            DrawReviewExportBar();
+
             EditorGUILayout.Space(4f);
+        }
+
+        /// <summary>
+        /// W4-05：审查结果下方的导出按钮行——「导出报告 (.md)」「复制报告」「复制问题清单」。
+        /// 导出常驻显示，复制按钮在点击后 1.5 秒内短暂显示「已复制 ✓」；结果显示在按钮下方状态行。
+        /// </summary>
+        private void DrawReviewExportBar()
+        {
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                if (GUILayout.Button("导出报告 (.md)", GUILayout.Height(22f), GUILayout.ExpandWidth(true)))
+                {
+                    ExportReviewReport();
+                }
+
+                bool reportCopied = _copiedExportKind == CopiedExportReport &&
+                                    EditorApplication.timeSinceStartup < _copiedExportFlashUntil;
+                if (GUILayout.Button(reportCopied ? "已复制 ✓" : "复制报告", GUILayout.Height(22f), GUILayout.Width(82f)))
+                {
+                    CopyReviewReport();
+                }
+
+                bool listCopied = _copiedExportKind == CopiedExportIssueList &&
+                                  EditorApplication.timeSinceStartup < _copiedExportFlashUntil;
+                if (GUILayout.Button(listCopied ? "已复制 ✓" : "复制问题清单", GUILayout.Height(22f), GUILayout.Width(96f)))
+                {
+                    CopyReviewIssueList();
+                }
+            }
+
+            if (!string.IsNullOrEmpty(_lastReviewExportStatus))
+            {
+                EditorGUILayout.LabelField(_lastReviewExportStatus, EditorStyles.wordWrappedMiniLabel);
+            }
         }
 
         /// <summary>最近一次审查对应的脚本文件名（供结果区标题与提示使用，不随 Project 窗口选中项变化）。</summary>
@@ -783,6 +849,119 @@ namespace UnityAiAssistant.Editor.UI
             Repaint();
         }
 
+        /// <summary>
+        /// W4-05：点击「导出报告 (.md)」——把最近一次成功审查的问题清单 + 修复前后对比写成 Markdown，
+        /// 由 <see cref="ReviewReportWriter.TryExport"/> 写入项目根目录：带时间戳的 `review-report-yyyyMMdd-HHmmss.md`
+        /// 与固定名 `review-report.md`（最新一份）。成功 / 失败都写窗口状态行与 Console，不弹阻塞对话框。
+        /// 依赖 `_lastReviewResult` / `_lastReviewedInput` 快照（与当前 Project 选中项无关）。
+        /// </summary>
+        private void ExportReviewReport()
+        {
+            if (_lastReviewResult == null || _lastReviewedInput == null)
+            {
+                return;
+            }
+
+            DateTime now = DateTime.Now;
+            string report = ReviewReportBuilder.BuildReport(_lastReviewResult, _lastReviewedInput, now, _lastReviewModel);
+            if (report.Length == 0)
+            {
+                _lastReviewExportStatus = "导出失败：没有可导出的审查问题。";
+                Debug.LogWarning(ReviewReportBuilder.FormatExportFailedLog("没有可导出的审查问题"));
+                Repaint();
+                return;
+            }
+
+            string projectRoot = GetProjectRoot();
+            if (ReviewReportWriter.TryExport(
+                    projectRoot,
+                    report,
+                    now,
+                    out string timestampedPath,
+                    out string latestPath,
+                    out string error))
+            {
+                int issueCount = _lastReviewResult.Count;
+                _lastReviewExportStatus = ReviewReportBuilder.FormatExportStatus(timestampedPath, latestPath, issueCount, report.Length);
+                Debug.Log(ReviewReportBuilder.FormatExportLog(timestampedPath, latestPath, issueCount, report.Length));
+            }
+            else
+            {
+                _lastReviewExportStatus = $"导出失败：{error}";
+                Debug.LogWarning(ReviewReportBuilder.FormatExportFailedLog(error));
+            }
+
+            Repaint();
+        }
+
+        /// <summary>
+        /// W4-05：点击「复制报告」——把完整 Markdown 报告（与导出文件同内容）写入剪贴板，
+        /// 按钮短暂显示「已复制 ✓」，状态行与 Console 给出字符数。
+        /// </summary>
+        private void CopyReviewReport()
+        {
+            if (_lastReviewResult == null || _lastReviewedInput == null)
+            {
+                return;
+            }
+
+            string report = ReviewReportBuilder.BuildReport(_lastReviewResult, _lastReviewedInput, DateTime.Now, _lastReviewModel);
+            if (report.Length == 0)
+            {
+                return;
+            }
+
+            EditorGUIUtility.systemCopyBuffer = report;
+            _copiedExportKind = CopiedExportReport;
+            _copiedExportFlashUntil = EditorApplication.timeSinceStartup + 1.5;
+            _lastReviewExportStatus = $"已复制审查报告到剪贴板（{report.Length:N0} 字符）。";
+            Debug.Log(ReviewReportBuilder.FormatCopyReportLog(GetReviewedFileName(), _lastReviewResult.Count, report.Length));
+            Repaint();
+        }
+
+        /// <summary>
+        /// W4-05：点击「复制问题清单」——只写入紧凑问题清单（标题 + 每条「路径:行号 / 问题 / 建议」）到剪贴板，
+        /// 适合贴进聊天或提交说明；完整报告用「复制报告」或「导出报告 (.md)」。
+        /// </summary>
+        private void CopyReviewIssueList()
+        {
+            if (_lastReviewResult == null || _lastReviewedInput == null)
+            {
+                return;
+            }
+
+            string issueList = ReviewReportBuilder.BuildIssueList(_lastReviewResult, _lastReviewedInput);
+            if (issueList.Length == 0)
+            {
+                return;
+            }
+
+            EditorGUIUtility.systemCopyBuffer = issueList;
+            _copiedExportKind = CopiedExportIssueList;
+            _copiedExportFlashUntil = EditorApplication.timeSinceStartup + 1.5;
+            _lastReviewExportStatus = $"已复制问题清单到剪贴板（{issueList.Length:N0} 字符）。";
+            Debug.Log(ReviewReportBuilder.FormatCopyIssueListLog(GetReviewedFileName(), _lastReviewResult.Count, issueList.Length));
+            Repaint();
+        }
+
+        /// <summary>
+        /// W4-05：工程根目录（`Application.dataPath` 是 `&lt;项目根&gt;/Assets`，取上一级；取不到时退回 dataPath）。
+        /// 报告写到根目录而不是 Assets 内：不触发 Unity 资源导入，也不会被误提交（review-report*.md 已加入 .gitignore）。
+        /// </summary>
+        private static string GetProjectRoot()
+        {
+            string dataPath = Application.dataPath;
+            try
+            {
+                DirectoryInfo parent = Directory.GetParent(dataPath);
+                return parent != null ? parent.FullName : dataPath;
+            }
+            catch (Exception)
+            {
+                return dataPath;
+            }
+        }
+
         /// <summary>W4-03：清空审查结果相关缓存（问题列表、滚动、定位提示、复制提示），供新一次审查与「清空」复用。</summary>
         private void ResetReviewResultState()
         {
@@ -793,6 +972,11 @@ namespace UnityAiAssistant.Editor.UI
             _lastLocateStatus = null;
             _copiedIssueIndex = -1;
             _copiedIssueFlashUntil = 0;
+            // W4-05：模型名 / 导出状态 / 复制提示一并清掉，避免旧报告状态残留。
+            _lastReviewModel = null;
+            _lastReviewExportStatus = null;
+            _copiedExportKind = CopiedExportNone;
+            _copiedExportFlashUntil = 0;
         }
 
         private void DrawOutputArea()
@@ -959,8 +1143,8 @@ namespace UnityAiAssistant.Editor.UI
         }
 
         /// <summary>
-        /// W3-05 / W4-03：等「已复制 ✓」提示过期（1.5 秒）后清除状态并重绘一次，恢复按钮文案为「复制代码」/「复制」。
-        /// 同时处理代码块复制与问题复制两套提示。
+        /// W3-05 / W4-03 / W4-05：等「已复制 ✓」提示过期（1.5 秒）后清除状态并重绘一次，恢复按钮文案为「复制代码」/「复制」/「复制报告」/「复制问题清单」。
+        /// 同时处理代码块复制、问题复制、报告 / 问题清单复制三套提示。
         /// </summary>
         private void OnEditorUpdate()
         {
@@ -978,6 +1162,13 @@ namespace UnityAiAssistant.Editor.UI
             {
                 _copiedIssueIndex = -1;
                 _copiedIssueFlashUntil = 0;
+                needsRepaint = true;
+            }
+
+            if (_copiedExportKind != CopiedExportNone && now >= _copiedExportFlashUntil)
+            {
+                _copiedExportKind = CopiedExportNone;
+                _copiedExportFlashUntil = 0;
                 needsRepaint = true;
             }
 
@@ -1154,7 +1345,7 @@ namespace UnityAiAssistant.Editor.UI
                     .Append(" 条（脚本共 ").Append(result.MaxLine).Append(" 行）");
             }
 
-            builder.Append("；结果已显示在「审查结果」列表（按严重度排序），点击条目可定位到脚本行。");
+            builder.Append("；结果已显示在「审查结果」列表（按严重度排序），点击条目可定位到脚本行；列表下方可「导出报告 (.md)」或复制到剪贴板。");
             return builder.ToString();
         }
 
