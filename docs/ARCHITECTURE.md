@@ -1,7 +1,7 @@
 # 项目说明与架构（从建项到当前）
 
 > 仓库：`unity-ai-editor-assistant`  
-> 最后更新：2026-12-26 ｜ 对应代码状态：`a7e95e5` ｜ 阶段：第 3 周完成（W3-01 ~ W3-06，共 116 个测试）  
+> 最后更新：2026-12-29 ｜ 对应代码状态：`920e97f` ｜ 阶段：第 4 周进行中（W4-01 完成，共 146 个测试）  
 > 维护约定：本文档只写**已经发生的事实**；每次任务收尾按 [§9 维护清单](#9-如何扩展本文档维护约定) 补充。新增/修改脚本、调用链、配置项、错误类型后必须同步本文件。
 
 ## 目录
@@ -13,7 +13,7 @@
 | [3. 目录结构](#3-目录结构) | 每个目录 / 文件的用途 | 找文件 |
 | [4. 改动时间线](#4-改动时间线从建项开始) | 建项至今每次提交改了什么 | 回顾 / 交接 |
 | [5. 架构与模块职责](#5-架构与模块职责) | 分层、依赖、模块关系 | 改代码前 |
-| [6. 代码调用流程](#6-代码调用流程) | 发送、配置、重试、取消、停止按钮、System Prompt、上下文打包、设置页 | 调试 / 面试讲流程 |
+| [6. 代码调用流程](#6-代码调用流程) | 发送、配置、重试、取消、停止按钮、System Prompt、上下文打包、审查输入准备、设置页 | 调试 / 面试讲流程 |
 | [7. 脚本说明](#7-脚本说明) | 每个脚本的职责、成员、调用关系 | 改某个脚本前 |
 | [8. 配置、外部接口与日志](#8-配置外部接口与日志) | 配置文件、请求体、Console 日志 | 排查请求问题 |
 | [9. 如何扩展本文档](#9-如何扩展本文档维护约定) | 补充模板与检查清单 | 每次任务收尾 |
@@ -40,17 +40,18 @@
 
 **是什么**：在 Unity Editor 中接入大模型（LLM）的编辑器工具。当前已实现「在编辑器窗口里向 DeepSeek（OpenAI 兼容接口）提问并显示回复」的最小闭环；后续向代码审查、生成 Editor 脚本、Tool Calling 驱动编辑器操作扩展。
 
-**当前能力（截至 2026-12-26，W3-06 第 3 周收尾）**：
+**当前能力（截至 2026-12-29，W4-01）**：
 
 - 菜单 `Window/AI 助手` 打开聊天窗口：输入问题 → **流式**请求（SSE，`stream:true`）→ 回复逐块追加显示 → 结束显示 token 用量；非流式 `SendChatAsync` 仍保留可用。
 - **System Prompt 与固定输出结构**（W3-03）：请求默认带 `SystemPrompt.Default`（角色「Unity 资深工具工程师」+ 回答范围 + 硬约束 + 固定三节「`## 结论` → `## 代码`（` ```csharp ` 代码块）→ `## 注意事项`」）；窗口开关可关闭做对比（默认开启并持久化）；成功后 Console 打印结构检查结果。
 - **上下文打包**（W3-04）：窗口「附上选中的 .cs 脚本」开关（默认开启并持久化）打开时，发送会读取 Project 窗口当前选中的 `.cs` 脚本，按单文件 ≤ 8,000 字符截断（优先在换行处切）后拼到 user message 前，并注明路径 / 用量 / 截断信息；窗口实时显示路径、字符与 token 估算及截断警告；选不中 / 非 `.cs` 时给出原因且不阻塞发送；成功后 Console 对照输出「估算 tokens」与服务端 `usage.prompt_tokens`。
 - **代码块渲染与一键复制**（W3-05）：输出区按 ` ``` ` 围栏把回复分成普通文本与代码块；代码块带 helpBox 背景、标题栏（如 `C# 代码块 #1 · 7 行 · 128 字符`，未闭合追加 ` · 未闭合`）与「复制代码」按钮，正文用系统等宽字体（Consolas / Menlo 等）自动折行显示；复制只写代码正文（不含围栏与语言标记），按钮短暂显示「已复制 ✓」并打印 Console 日志；流式输出中未闭合的代码块同样实时显示与复制。
+- **审查输入准备**（W4-01）：窗口「审查输入（W4-01）」区随 Project 选中自动显示当前 `.cs` 的文件名 / 总行数 / 字符数 / 带行号后的字符数与 token 估算，可折叠预览前 10 行带行号文本（每行 `N | 原文`，行号右对齐）；操作栏「审查选中脚本」按钮或菜单 `Tools/AI 助手/审查选中脚本` 读取选中脚本**全文**（不截断，带行号后超过 8,000 字符仅黄色提示）并在 Console 打印路径与行数；未选中 / 场景对象 / 文件夹 / 非 `.cs` / 读取失败时给出中文原因。本步只准备输入，不发网络请求（审查 Prompt 与输出 Schema 在 W4-02）。
 - 失败可读：超时 / 网络 / 401 / 402 / 429 / 5xx / 解析失败 / 未配置 / 取消，分类给出中文提示。
 - 自动重试：对临时性错误按 1s、2s 退避重试，最多重试 2 次（共 3 次尝试）；流式下只在**尚未输出任何内容前**失败才重试。
 - 请求可停止：请求中主按钮变为「停止」，点击后下一帧中止 UnityWebRequest 并保留已输出内容，按钮恢复后可立即再次发送；关闭窗口自动取消。
 - API Key 安全存储：环境变量 / 设置页临时 Key（仅内存）/ 仓库外本地配置三级优先，另有旧位置回退；界面只显示掩码。
-- 116 个 EditMode 测试全绿；不进入 Player 构建（仅 Editor 程序集）。
+- 146 个 EditMode 测试全绿；不进入 Player 构建（仅 Editor 程序集）。
 
 **边界与技术栈**：
 
@@ -80,13 +81,14 @@ unity-ai-editor-assistant/
 │  │  │  ├─ LLMResult.cs            # 请求结果与错误分类
 │  │  │  ├─ SystemPrompt.cs         # System Prompt 常量（角色/范围/约束/输出格式）与结构校验
 │  │  │  ├─ ContextPacker.cs        # W3-04：选中脚本读取、预算截断、token 粗估、拼 user message
+│  │  │  ├─ ScriptReviewInput.cs    # W4-01：审查输入准备——选中 .cs 全文、带行号文本、行数 / 字符统计
 │  │  │  ├─ CodeBlockParser.cs      # W3-05：按 ``` 围栏切分文本 / 代码块、语言显示名、标题与统计文案
 │  │  │  ├─ SseParser.cs            # SSE 增量解析（字节缓冲 → Delta / Done 事件，纯逻辑）
 │  │  │  └─ SseDownloadHandler.cs   # DownloadHandlerScript：收字节 → 喂解析器 → 事件入队
 │  │  └─ UI/                        # EditorWindow 面板
-│  │     ├─ AIAssistantWindow.cs           # 聊天窗口 Window/AI 助手（含代码块渲染与复制）
+│  │     ├─ AIAssistantWindow.cs           # 聊天窗口 Window/AI 助手（含审查输入区、代码块渲染与复制）
 │  │     └─ AIAssistantSettingsWindow.cs   # 设置窗口 Window/AI 助手设置
-│  ├─ Tests/Editor/                 # EditMode 测试（116 个）
+│  ├─ Tests/Editor/                 # EditMode 测试（146 个）
 │  │  ├─ LLMClientTests.cs          # 11 个：请求体（含 stream:true / System Prompt）/ 响应解析 / 错误体提取
 │  │  ├─ LLMConfigTests.cs          # 3 个：配置文件读取与校验
 │  │  ├─ LLMErrorHandlingTests.cs   # 16 个：状态码 / 中文提示 / 网络错误 / 重试判定
@@ -95,14 +97,16 @@ unity-ai-editor-assistant/
 │  │  ├─ SystemPromptTests.cs       # 6 个：Prompt 要素 / 三节标题顺序 / 输出结构校验
 │  │  ├─ ContextPackerTests.cs      # 24 个：路径判断 / 预算截断 / token 估算 / user message 拼接
 │  │  ├─ CodeBlockParserTests.cs    # 18 个：围栏分段 / 未闭合块 / CRLF / 语言名 / 标题 / 代码块统计
+│  │  ├─ ScriptReviewInputTests.cs  # 30 个：换行归一化 / 行数口径 / 带行号对齐 / 统计与文案 / 预算提示 / 预览
 │  │  └─ AIAssistantWindowTests.cs  # 12 个：主按钮状态机（5）+ 停止文案（2）+ 上下文日志（3）+ 复制日志（2）
+│  ├─ Scripts/Test/BadExample.cs    # W4-01/W4-04：代码审查评测用埋雷脚本（4 个问题，注释标「雷 N」；运行时程序集）
 │  └─ Scenes/SampleScene.unity      # 默认场景（未使用）
 ├─ Packages/manifest.json           # 包依赖（含 cursor 集成、test-framework 1.1.33）
 ├─ ProjectSettings/                 # Unity 工程设置（按红线不随意修改）
 ├─ docs/
 │  ├─ ARCHITECTURE.md               # 本文档：项目说明与架构
 │  ├─ weekly/                       # 周复盘：_template.md、week1.md、week2.md、week3.md
-│  └─ practice/                     # 第 1~3 周练习与记录
+│  └─ practice/                     # 第 1~4 周练习与记录
 │     ├─ W1-04-prompts.md           # W1-04 A/B 提示词
 │     ├─ W1-04-compare.md           # W1-04 A/B 对比结论
 │     ├─ W1-04-review-sample.cs     # W1-04 审查练习素材（不参与编译）
@@ -113,7 +117,8 @@ unity-ai-editor-assistant/
 │     ├─ W3-01-sse-notes.md         # W3-01 SSE 结构分析与实现要点
 │     ├─ W3-03-system-prompt-compare.md  # W3-03 有/无 System Prompt 对比记录
 │     ├─ W3-04-context-pack-notes.md     # W3-04 上下文打包实测记录、设计要点与边界
-│     └─ W3-05-code-block-notes.md       # W3-05 代码块解析与一键复制：实现要点、验收与踩坑
+│     ├─ W3-05-code-block-notes.md       # W3-05 代码块解析与一键复制：实现要点、验收与踩坑
+│     └─ W4-01-review-input-notes.md     # W4-01 审查输入准备：行号规则、实测数据、验收与边界
 ├─ AGENTS.md                        # 项目约定 v0.3（AI 协作前必读）
 ├─ README.md                        # 仓库说明与入口
 ├─ .gitignore                       # 忽略 Library/Temp/Logs/UserSettings 等
@@ -127,7 +132,7 @@ unity-ai-editor-assistant/
 ## 4. 改动时间线（从建项开始）
 
 > 日期均为**实际提交日期**（与八周计划表里的「计划周日期」不同：第 2 周提前在 12-21 ~ 12-22 完成）。  
-> 统计：建项至今共 34 次提交（第 1 周 8 次 + 第 2 周前环境准备 3 次 + 第 2 周 10 次 + 文档与口径 2 次 + W3-01 2 次 + W3-02 2 次 + W3-03 2 次 + W3-04 2 次 + W3-05 2 次 + W3-06 1 次）。
+> 统计：建项至今共 36 次提交（第 1 周 8 次 + 第 2 周前环境准备 3 次 + 第 2 周 10 次 + 文档与口径 2 次 + W3-01 2 次 + W3-02 2 次 + W3-03 2 次 + W3-04 2 次 + W3-05 2 次 + W3-06 1 次 + W4-01 2 次）。
 
 ### 4.1 总览
 
@@ -138,6 +143,7 @@ unity-ai-editor-assistant/
 | 第 2 周（最小闭环） | 2026-12-21 ~ 12-22 | 10 | EditorWindow、LLMClient、超时/重试、Key 安全存储与设置页、Code Review 修复、周复盘（8 次任务提交 + 2 次口径修正提交） |
 | 本文档与口径 | 2026-12-22 | 2 | 新增 `docs/ARCHITECTURE.md` 并同步入口；周复盘模板不再统计工时 |
 | 第 3 周（交互升级，完成） | 2026-12-25 ~ 12-26 | 11 | W3-01 SSE 流式输出（`SseParser`、`SseDownloadHandler`、`SendChatStreamAsync`、逐字显示，测试 40 → 53）；W3-02 停止按钮与请求取消（主按钮「发送 / 停止 / 正在停止…」切换、停止耗时日志，测试 53 → 60）；W3-03 System Prompt 与固定输出结构（`SystemPrompt` 常量 + 请求体 system 消息 + 窗口开关与结构检查，测试 60 → 69）；W3-04 上下文打包（`ContextPacker` 读取选中脚本、8k 预算截断 + 换行回退、token 粗估、拼到 user message 前、窗口状态提示与截断警告，测试 69 → 96）；W3-05 代码块渲染与一键复制（`CodeBlockParser` 围栏分段、等宽自动折行 + helpBox + 标题栏 + 复制按钮、未闭合块可复制，测试 96 → 116）；W3-06 第 3 周复盘 `docs/weekly/week3.md` 与 `AGENTS.md` v0.3 |
+| 第 4 周（代码审查，进行中） | 2026-12-29 | 2 | W4-01 审查输入准备（`ScriptReviewInput` 读取选中 `.cs` 全文、行号前缀文本、行数与字符统计、窗口「审查输入」区与「审查选中脚本」按钮 / 菜单入口、`ContextPacker` 抽共用读取、`BadExample.cs` 埋雷素材，测试 116 → 146） |
 
 ### 4.2 建项与第 1 周（2026-12-17 ~ 12-19）
 
@@ -201,6 +207,14 @@ unity-ai-editor-assistant/
 
 **这一阶段解决了什么**：把「整段回复等完才显示」改成「逐字出现」，首字延迟从数秒降到网络首包到达即可显示；同时验证了流式特有的三个边界——UTF-8 汉字跨块不乱码、长回答按「空闲超时」而不是总时长切断、已输出内容后失败不重试。W3-02 把「取消」从附属小按钮升级为正式的主按钮切换：点击后真正 `Abort` 断开连接（服务端随之停止生成，不再消耗 token），已输出内容不回滚，Console 用「点击停止到结束耗时 X ms」给出可验收的 1 秒内结束依据，按钮随即恢复为「发送」可再次发送。W3-03 把「模型自由发挥」变成「可约束、可检测」：System Prompt 以第 1 周四要素写成常量，固定三节输出与 ` ```csharp ` 代码块约定；同一问题实测显示无 System Prompt 时三节全缺/乱序、有 System Prompt 时三节齐全且顺序正确，为 W3-05 代码块识别与一键复制提供稳定的解析依据。W3-04 让模型「看得到当前脚本」：选中 `.cs` 即把源码截断打包进 user message，窗口与 Prompt 同时标明用量和截断；实测选中 `AIAssistantWindow.cs`（原文 21,297 字符）发送前 7,955 字符（换行处截断），整条请求估算 4,007 tokens、服务端实际 `prompt_tokens=2,409`（2 字符/token 粗估偏保守约 1.66 倍），未带脚本时仅 25 tokens——把「上下文 = token 成本」变成可见的数字。W3-05 把「回复 = 一坨文本」变成「可读、可复制」：按围栏把代码块单独用等宽字体 + helpBox + 标题栏显示，每个代码块一键写入剪贴板（只写正文、不含围栏），流式中未闭合的代码块也能实时显示与复制；修复初版嵌套 `ScrollView` 滚动条样式传参错误导致的 `horizontalscrollbardownbutton` 警告，改为自动折行。
 
+### 4.7 第 4 周：代码审查（2026-12-29 起）
+
+| 提交 | 时间 | 任务 | 改动要点 | 影响脚本 / 文件 |
+|---|---|---|---|---|
+| `920e97f` | 12-29 14:58 | W4-01 | 审查输入准备：新增 `ScriptReviewInput.cs`（`NormalizeNewLines` 统一换行为 `\n`；`CountLines` 行数口径：空文本 0 行、末尾换行不额外算行；`BuildNumberedContent` 生成右对齐行号前缀（`N` + `\|` + 原文），空行只写 `N \|`；`Prepare` 产出 `ReviewInput`（路径 / 文件名 / 原文 / 带行号文本 / 行数 / 字符数 / token 粗估 / 超预算标记）；`FormatSummary` / `FormatLog` / `BuildPreview` 文案；`TryReadSelectedScript` 复用读取）；`ContextPacker` 抽出 `TryReadSelectedScriptText` 共用读盘与错误文案；窗口新增 `_reviewInput` / `_reviewError` / `_showReviewPreview`、`DrawReviewInputArea`（摘要 + 折叠预览前 10 行 + 未选中黄色提示）、「审查选中脚本」按钮、`PrepareReviewInput` 与菜单 `Tools/AI 助手/审查选中脚本`（`OpenWindow()` 复用；`minSize` 调至 440×460）；新增 `ScriptReviewInputTests` 30 个（累计 146）；同提交纳入运行时评测素材 `Assets/Scripts/Test/BadExample.cs`（4 雷：每帧 `new List`、每帧 `GetComponent`、`_target` 未判空、`public float moveSpeed`，每处带「雷 N」注释，发给模型审查前需去掉）；记录见 `docs/practice/W4-01-review-input-notes.md` | `ScriptReviewInput.cs`、`ContextPacker.cs`、`AIAssistantWindow.cs`、`ScriptReviewInputTests.cs`、`Assets/Scripts/Test/BadExample.cs`、`docs/practice/W4-01-review-input-notes.md` |
+
+**这一阶段要解决什么**：代码审查要模型指出「第 N 行有什么问题」，上下文必须**带行号、可核对**。W4-01 先把「读选中脚本全文 → 带行号文本 → 界面与 Console 可见」做实：选中 `Assets/Scripts/Test/BadExample.cs`（33 行、1,072 字符）时界面显示 `文件名 / 总行数 / 字符数 / 带行号后 1,231 字符（约 616 tokens）`，Console 打印 `[AI 助手] 审查输入：…`；行号格式固定为 `N | 原文`（右对齐、空行不带尾随空格），为 W4-02 的审查 Prompt 与 JSON `line` 字段提供稳定的行号口径。与 W3-04 的取舍不同：审查不截断（超过 8,000 字符只提示），截断 / 分段策略留到设计审查 Prompt 时再定。
+
 ---
 
 ## 5. 架构与模块职责
@@ -227,6 +241,8 @@ unity-ai-editor-assistant/
 │                                  选中脚本读取 / 8k 预算截断 / token 粗估 / user message 拼接    │
 │                                  CodeBlockParser.cs                                           │
 │                                  按 ``` 围栏切分文本 / 代码块、语言名、标题与统计文案（纯逻辑）  │
+│                                  ScriptReviewInput.cs                                         │
+│                                  审查输入准备：选中 .cs 全文 / 带行号文本 / 行数与字符统计      │
 └───────────────┬───────────────────────────────────────────────────────────────────────────────┘
                 │ HTTPS POST {baseUrl}/chat/completions（Bearer 放请求头，不写日志）
                 ▼
@@ -244,7 +260,7 @@ unity-ai-editor-assistant/
 | UI → Core | ✅ | 窗口只调用 Core 的公开 API；不直接拼 JSON 或发请求 |
 | Core → UI | ❌ | Core 不引用任何 EditorWindow，便于单测 |
 | Tests → Core | ✅ | 测试可访问 `internal` 静态方法（同程序集） |
-| Core → UnityEditor | `LLMConfig` 用 `EditorPrefs`；`ContextPacker` 用 `Selection` / `AssetDatabase`；`LLMClient` / `SseDownloadHandler` 用 `UnityWebRequest` | 整个程序集本就是 Editor-only，无需再拆 |
+| Core → UnityEditor | `LLMConfig` 用 `EditorPrefs`；`ContextPacker` 用 `Selection` / `AssetDatabase`；`ScriptReviewInput` 经 `ContextPacker.TryReadSelectedScriptText` 读选中脚本；`LLMClient` / `SseDownloadHandler` 用 `UnityWebRequest` | 整个程序集本就是 Editor-only，无需再拆 |
 
 ### 5.2 模块职责速查
 
@@ -256,9 +272,10 @@ unity-ai-editor-assistant/
 | `SseParser` | 把任意切分的 SSE 字节流解析成 `Delta` / `Done` 事件，并收集 `usage` / `finish_reason` / 错误 | 不碰网络、不碰 UnityAPI 之外的线程或界面，不发回调 |
 | `SseDownloadHandler` | `DownloadHandlerScript` 子类：`ReceiveData` 收字节 → 喂 `SseParser` → 事件入队（加锁）；保留前 4KB 原始文本供错误提取 | 不解析业务语义、不调用 UI |
 | `SystemPrompt` | 定义 `Default`（角色 / 范围 / 硬约束 / 固定三节输出格式）、三节标题常量与 `FindMissingSections` 结构校验 | 不拼请求体、不调用 UI、不做网络请求 |
-| `ContextPacker` | 读取 Project 当前选中的 `.cs` 脚本（`Selection` / `AssetDatabase` / 磁盘），按 8,000 字符预算截断（优先换行回退）、粗估字符 / token，并把「脚本说明 + csharp 代码块 + 问题」拼成 user message | 不改 `LLMClient`、不发请求、不碰 UI、不修改源文件 |
+| `ContextPacker` | 读取 Project 当前选中的 `.cs` 脚本（`Selection` / `AssetDatabase` / 磁盘，全文读取 `TryReadSelectedScriptText` 同时供 W4-01 `ScriptReviewInput` 复用），按 8,000 字符预算截断（优先换行回退）、粗估字符 / token，并把「脚本说明 + csharp 代码块 + 问题」拼成 user message | 不改 `LLMClient`、不发请求、不碰 UI、不修改源文件 |
 | `CodeBlockParser` | 把输出区文本按 ` ``` ` 围栏切成普通文本 / 代码块片段（含流式未闭合块），提供语言显示名、代码块标题与验收统计文案 | 不碰 UI / 剪贴板、不做语法高亮、不改写原文 |
-| `AIAssistantWindow` | 交互：输入、System Prompt 开关、附上选中脚本开关与状态提示、主按钮状态机（发送 / 停止 / 正在停止…）、取消、输出区（文本 / 代码块等宽渲染 + 一键复制）、生命周期（关窗取消、取消选中事件与 update 订阅） | 不解析 JSON、不拼请求体、不直接读脚本文件（委托 `ContextPacker`）、不手写围栏解析（委托 `CodeBlockParser`） |
+| `ScriptReviewInput` | 审查输入准备（W4-01）：读取选中 `.cs` 全文（经 `ContextPacker.TryReadSelectedScriptText`），生成行号前缀文本（`N` + `\|` + 原文，右对齐、空行不带尾随空格），统计行数 / 字符数 / token 粗估，输出摘要 / Console 日志 / 预览文案 | 不截断、不发请求、不改源文件、不碰 UI；超过 8,000 字符只打超预算标记，截断 / 分段策略留给 W4-02 |
+| `AIAssistantWindow` | 交互：输入、System Prompt 开关、附上选中脚本开关与状态提示、审查输入区（W4-01：摘要 / 折叠预览 / 未选中提示）、「审查选中脚本」入口、主按钮状态机（发送 / 停止 / 正在停止…）、取消、输出区（文本 / 代码块等宽渲染 + 一键复制）、生命周期（关窗取消、取消选中事件与 update 订阅） | 不解析 JSON、不拼请求体、不直接读脚本文件（委托 `ContextPacker` / `ScriptReviewInput`）、不手写围栏解析（委托 `CodeBlockParser`） |
 | `AIAssistantSettingsWindow` | 交互：展示配置状态与来源、输入 Key、保存/删除/迁移/改路径 | 不直接读写文件（全部委托 `LLMConfig`） |
 | 测试 | 锁定请求体格式、解析、错误分类、提示文案、Key 优先级与磁盘行为 | 不发真实网络请求 |
 
@@ -739,6 +756,57 @@ OnEditorUpdate()（EditorApplication.update）
 
 ---
 
+### 6.11 审查输入准备（W4-01）
+
+窗口操作栏「审查选中脚本」按钮或菜单 `Tools/AI 助手/审查选中脚本` 触发；本步只读盘与展示，**不发请求**。
+
+```
+[窗口: Window/AI 助手 → Open() → OpenWindow()] 或 [菜单: Tools/AI 助手/审查选中脚本 → ReviewSelectedScriptFromMenu() → OpenWindow().PrepareReviewInput()]
+
+OnEnable / Selection.selectionChanged / PrepareReviewInput()
+  └─ RefreshSelectedScript()
+        ├─ ContextPacker.TryReadSelectedScript(out script, out error)    // W3-04 上下文打包缓存（截断后）
+        │      └─ ContextPacker.TryReadSelectedScriptText(...)             // 共用：校验选中项 → 读盘全文
+        └─ RefreshReviewInput()                                            // W4-01 审查输入缓存（全文、不截断）
+              └─ ScriptReviewInput.TryReadSelectedScript(out review, out error)
+                    ├─ ContextPacker.TryReadSelectedScriptText(...)         // 同一套校验与中文错误文案
+                    └─ ScriptReviewInput.Prepare(assetPath, source)
+                          ├─ NormalizeNewLines(source)                      // \r\n / \r → \n
+                          ├─ CountLines(content)                            // 空 0 行；末尾换行不加行
+                          ├─ BuildNumberedContent(content)                  // 每行 "N | 原文"（右对齐；空行 "N |"）
+                          └─ new ReviewInput(path, fileName, content, numbered, lineCount)
+
+OnGUI()
+  ├─ DrawReviewInputArea()
+  │     ├─ 有 _reviewInput → HelpBox(FormatSummary)（ExceedsBudget 用 Warning）+ Foldout「预览带行号文本（前 10 行）」
+  │     │       展开时显示 BuildPreview(_reviewInput)
+  │     └─ 无 → HelpBox("审查输入：" + _reviewError, Warning)
+  └─ DrawActionBar() →「审查选中脚本」按钮 → PrepareReviewInput()
+        ├─ 成功：Debug.Log(ScriptReviewInput.FormatLog(_reviewInput))
+        └─ 失败：Debug.LogWarning("[AI 助手] 无法准备审查输入：" + _reviewError)
+```
+
+**行号与行数口径**（`ScriptReviewInput`，全部经 `NormalizeNewLines` + `SplitNormalizedLines`）：
+
+| 规则 | 行为 |
+|---|---|
+| 换行 | `\r\n` 与单独 `\r` 统一为 `\n`；原文 `Content` 也保存归一化后的版本 |
+| 行数 | 空文本 0 行；末尾换行不额外算一行（`"a\nb\n"` → 2 行）；中间空行照常算（`"a\n\nb"` → 3 行）；`"\n"` → 1 行 |
+| 行号前缀 | 第 i 行（1 起）写成 `N \| 原文`；行号按总行数位数右对齐（1~9 行宽 1，10~99 行宽 2）；空行只写 `N \|`（无尾随空格）；保留 Tab 与缩进，不改写代码 |
+| 统计 | `CharCount` = 归一化后原文字符数；`NumberedCharCount` = 带行号文本长度；`EstimatedTokens = ContextPacker.EstimateTokens(NumberedCharCount)`（2 字符 ≈ 1 token） |
+| 预算提示 | `ExceedsBudget = NumberedCharCount > ContextPacker.MaxScriptChars (8,000)`；**不截断**，只在窗口（Warning）与日志追加提示；截断 / 分段策略在 W4-02 定 |
+| 错误原因 | 未选中 / 场景对象 / 文件夹 / 非 `.cs` / 读取失败 → 复用 `ContextPacker.TryReadSelectedScriptText` 的中文文案，不抛异常、不弹模态框 |
+
+**验收日志**（点击按钮 / 菜单后 Console）：
+
+- `[AI 助手] 审查输入：Assets/Scripts/Test/BadExample.cs；文件名 BadExample.cs；总行数 33 行；字符数 1,072 字符；带行号后 1,231 字符（约 616 tokens）。`
+- 超过预算时追加：`已超过上下文打包预算（8,000 字符），未截断。`
+- 失败：`[AI 助手] 无法准备审查输入：{中文原因}`（Warning）
+
+**边界**：不做截断、不分段、不含「去掉雷 N 注释」等清洗（W4-04 评测时再处理——`BadExample.cs` 注释会泄露答案）；不缓存跨窗口（每次 `OnEnable` / 选中变化 / 点击都重新读盘）；纯逻辑由 `ScriptReviewInputTests` 30 个覆盖，`Selection` 读盘与界面展示需在 Unity 窗口手工验收（记录见 `docs/practice/W4-01-review-input-notes.md`）。
+
+---
+
 ## 7. 脚本说明
 
 ### 7.1 索引
@@ -751,9 +819,10 @@ OnEditorUpdate()（EditorApplication.update）
 | `Assets/Editor/Core/SseParser.cs` | Core | `UnityAiAssistant.Editor.Core` | 323 | SSE 增量解析（字节缓冲、Delta/Done 事件、usage、错误块） | 12 |
 | `Assets/Editor/Core/SseDownloadHandler.cs` | Core | `UnityAiAssistant.Editor.Core` | 143 | `DownloadHandlerScript`：收字节 → 喂解析器 → 事件入队；保留前 4KB 原文 | 间接（经 `SseParserTests` / `LLMClient`） |
 | `Assets/Editor/Core/SystemPrompt.cs` | Core | `UnityAiAssistant.Editor.Core` | 95 | System Prompt 常量（角色 / 范围 / 约束 / 固定三节输出）、标题常量、结构校验 | 6 |
-| `Assets/Editor/Core/ContextPacker.cs` | Core | `UnityAiAssistant.Editor.Core` | 315 | 选中 `.cs` 读取、8,000 字符预算截断（换行回退）、token 粗估、user message 拼接与用量文案 | 24 |
+| `Assets/Editor/Core/ContextPacker.cs` | Core | `UnityAiAssistant.Editor.Core` | 333 | 选中 `.cs` 读取（全文读取 `TryReadSelectedScriptText` 与 W4-01 共用）、8,000 字符预算截断（换行回退）、token 粗估、user message 拼接与用量文案 | 24 |
+| `Assets/Editor/Core/ScriptReviewInput.cs` | Core | `UnityAiAssistant.Editor.Core` | 333 | W4-01：审查输入准备——读取选中 `.cs` 全文、生成带行号文本、统计行数 / 字符数 / token 粗估、摘要 / 日志 / 预览文案 | 30 |
 | `Assets/Editor/Core/CodeBlockParser.cs` | Core | `UnityAiAssistant.Editor.Core` | 260 | 按 ` ``` ` 围栏切分文本 / 代码块、流式未闭合块、语言显示名、标题与统计文案（纯逻辑） | 18 |
-| `Assets/Editor/UI/AIAssistantWindow.cs` | UI | `UnityAiAssistant.Editor.UI` | 740 | 聊天窗口：输入、System Prompt / 附上选中脚本开关与状态提示、发送/停止主按钮、流式输出区（代码块等宽折行渲染 + 一键复制） | 12（纯逻辑） |
+| `Assets/Editor/UI/AIAssistantWindow.cs` | UI | `UnityAiAssistant.Editor.UI` | 854 | 聊天窗口：输入、System Prompt / 附上选中脚本开关与状态提示、审查输入区与「审查选中脚本」入口、发送/停止主按钮、流式输出区（代码块等宽折行渲染 + 一键复制） | 12（纯逻辑） |
 | `Assets/Editor/UI/AIAssistantSettingsWindow.cs` | UI | `UnityAiAssistant.Editor.UI` | 368 | 设置窗口：Key 状态与来源、临时 Key、保存/删除/迁移/路径 | — |
 | `Assets/Tests/Editor/LLMClientTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 122 | 请求体拼装（含 `stream:true`、system 消息）、响应解析、错误体提取 | 11 |
 | `Assets/Tests/Editor/LLMConfigTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 73 | 本地配置文件读取与校验 | 3 |
@@ -764,10 +833,12 @@ OnEditorUpdate()（EditorApplication.update）
 | `Assets/Tests/Editor/AIAssistantWindowTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 139 | 主按钮状态机（5）、停止提示文案（2）、上下文打包日志 `FormatContextLog`（3）、复制日志 `FormatCopyLog`（2） | 12 |
 | `Assets/Tests/Editor/ContextPackerTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 199 | 路径判断、token 估算、8,000 字符截断（恰好 / 超限 / 换行回退 / 换行过早）、空值、非法参数、message 拼接与截断提示、用量文案 | 24 |
 | `Assets/Tests/Editor/CodeBlockParserTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 264 | 围栏分段、多代码块顺序、未闭合 / 空块、CRLF、缩进围栏、行内反引号、结束围栏带文字、语言显示名、标题与统计文案 | 18 |
+| `Assets/Tests/Editor/ScriptReviewInputTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 237 | 换行归一化、行数口径、带行号文本（对齐 / 空行 / Tab）、`Prepare` 统计、预算边界、摘要 / 日志 / 预览文案 | 30 |
+| `Assets/Scripts/Test/BadExample.cs` | 测试素材 | `UnityAiAssistant.Test` | 33 | W4-01/W4-04 代码审查评测用埋雷脚本（4 雷，注释标记「雷 N」；运行时程序集，不进入 Editor 测试） | — |
 | `docs/practice/w1-05-ask.ps1` / `.sh` | 练习脚本 | — | — | W1-05 手动 curl 测试（不参与 Unity 编译） | — |
 | `docs/practice/W1-04-review-sample.cs` | 练习素材 | — | — | W1-04 审查练习用坏代码（不参与编译） | — |
 
-> 行数为 2026-12-25 统计；脚本改动后可在更新本文档时顺手更新数字（或删掉行数列，避免过期）。
+> 行数为 2026-12-29 统计；脚本改动后可在更新本文档时顺手更新数字（或删掉行数列，避免过期）。
 
 ### 7.2 `LLMClient.cs`（核心请求客户端）
 
@@ -913,7 +984,7 @@ OnEditorUpdate()（EditorApplication.update）
 
 - **位置 / 命名空间**：`Assets/Editor/UI/AIAssistantWindow.cs`，`UnityAiAssistant.Editor.UI`
 - **类**：`public class AIAssistantWindow : EditorWindow`
-- **入口**：`[MenuItem("Window/AI 助手")]` → `Open()`（`minSize = 420 × 360`）
+- **入口**：`[MenuItem("Window/AI 助手")]` → `Open()`（`minSize = 440 × 460`，W4-01 调高给审查输入区留高度）；W4-01 新增菜单 `[MenuItem("Tools/AI 助手/审查选中脚本")]` → `ReviewSelectedScriptFromMenu()`（打开窗口并立即准备审查输入）
 
 **字段**：
 
@@ -930,6 +1001,9 @@ OnEditorUpdate()（EditorApplication.update）
 | `_attachSelectedScript` | `bool` | W3-04：是否把选中的 `.cs` 脚本打包到问题前（默认 true；`EditorPrefs` 键 `UnityAiAssistant.AttachSelectedScript`；请求中禁用） |
 | `_selectedScript` | `ContextPacker.PackedScript` | W3-04：当前选中脚本的打包缓存（随 `Selection.selectionChanged` 刷新，只用于窗口展示；发送时重新读盘） |
 | `_selectionError` | `string` | W3-04：选不中可用脚本时的中文原因（显示在窗口黄色提示里） |
+| `_reviewInput` | `ScriptReviewInput.ReviewInput` | W4-01：最新准备的审查输入（选中脚本全文 + 带行号文本 + 行数 / 字符统计）；选不中时为 null |
+| `_reviewError` | `string` | W4-01：准备审查输入失败的中文原因（未选中 / 场景对象 / 文件夹 / 非 `.cs` / 读取失败） |
+| `_showReviewPreview` | `bool` | W4-01：「预览带行号文本（前 10 行）」折叠状态（默认收起） |
 | `_outputSegments` | `List<CodeBlockParser.OutputSegment>` | W3-05：输出区分段缓存（普通文本段 / 代码块段）；`OnEnable`、每次 `AppendOutput` 后重新 `Parse`，`Clear` 清空 |
 | `_codeStyle` | `GUIStyle` | W3-05：等宽代码样式（首次绘制时创建并缓存；字号 12、`wordWrap = true`、`richText = false`、按深浅主题设文字色） |
 | `_monospaceFont`（static） | `Font` | W3-05：进程级缓存的系统等宽字体（Consolas / Cascadia Mono / Menlo / Monaco / DejaVu Sans Mono / Courier New） |
@@ -947,13 +1021,18 @@ OnEditorUpdate()（EditorApplication.update）
 
 | 方法 | 说明 |
 |---|---|
-| `Open()` | 菜单入口，打开/聚焦窗口并设最小尺寸 |
-| `OnEnable()` | 读取 `EditorPrefs` 的 `UnityAiAssistant.UseSystemPrompt`（W3-03）与 `UnityAiAssistant.AttachSelectedScript`（W3-04，默认 true）；订阅 `Selection.selectionChanged` 并调用 `RefreshSelectedScript()`；W3-05 重新 `CodeBlockParser.Parse(_outputText)` 填充 `_outputSegments` 并订阅 `EditorApplication.update` |
-| `OnGUI()` | 每帧渲染：标题与说明 → 输入区（含字数、System Prompt 开关、附上选中脚本开关与状态提示）→ 操作栏 → 输出区（W3-05 按 `_outputSegments` 分段绘制） |
+| `Open()` | 菜单入口 `Window/AI 助手`，调用 `OpenWindow()` 打开/聚焦窗口并设最小尺寸 |
+| `OpenWindow()` | W4-01：internal static，`GetWindow<AIAssistantWindow>` + 设 `minSize = 440 × 460` + `Show()` 并返回窗口实例（`Open` 与 `ReviewSelectedScriptFromMenu` 共用） |
+| `ReviewSelectedScriptFromMenu()` | W4-01：菜单 `Tools/AI 助手/审查选中脚本` 入口，`OpenWindow().PrepareReviewInput()` |
+| `OnEnable()` | 读取 `EditorPrefs` 的 `UnityAiAssistant.UseSystemPrompt`（W3-03）与 `UnityAiAssistant.AttachSelectedScript`（W3-04，默认 true）；订阅 `Selection.selectionChanged` 并调用 `RefreshSelectedScript()`（含 W4-01 审查输入）；W3-05 重新 `CodeBlockParser.Parse(_outputText)` 填充 `_outputSegments` 并订阅 `EditorApplication.update` |
+| `OnGUI()` | 每帧渲染：标题与说明 → 输入区（含字数、System Prompt 开关、附上选中脚本开关与状态提示）→ 审查输入区（W4-01）→ 操作栏 → 输出区（W3-05 按 `_outputSegments` 分段绘制） |
 | `OnDisable()` | 取消 `Selection.selectionChanged` 与 `EditorApplication.update` 订阅（W3-05 的 `OnEditorUpdate`）；窗口关闭时触发 `_requestCts?.Cancel()`，避免回写已销毁窗口 |
 | `OnSelectionChanged()` | W3-04：Project 窗口选中项变化 → `RefreshSelectedScript()` + `Repaint()` |
-| `RefreshSelectedScript()` | W3-04：调用 `ContextPacker.TryReadSelectedScript` 刷新 `_selectedScript` / `_selectionError`（只读一次用于展示，不抛异常） |
-| `DrawHeader()` / `DrawInputArea()` / `DrawActionBar()` / `DrawOutputArea()` | 各区块绘制；输入区含字数、「使用 System Prompt」开关、「附上选中的 .cs 脚本」开关（请求中禁用），开关打开时调用 `DrawContextStatus()`；操作栏为「设置…」+ 主按钮（发送 / 停止 / 正在停止…）+「清空」；W3-05 输出区按 `_outputSegments` 分段：普通文本用 `wordWrappedLabel`（`Trim('\n')`），代码块调 `DrawCodeBlock`，空输出显示「（尚无输出）」 |
+| `RefreshSelectedScript()` | W3-04：调用 `ContextPacker.TryReadSelectedScript` 刷新 `_selectedScript` / `_selectionError`；W4-01 追加调用 `RefreshReviewInput()` |
+| `RefreshReviewInput()` | W4-01：调用 `ScriptReviewInput.TryReadSelectedScript` 刷新 `_reviewInput` / `_reviewError`（不打印日志） |
+| `PrepareReviewInput()` | W4-01：按钮 / 菜单入口——`RefreshReviewInput()` 重新读盘拿最新内容；成功 `Debug.Log(ScriptReviewInput.FormatLog(_reviewInput))`，失败 `Debug.LogWarning("[AI 助手] 无法准备审查输入：…")`，再 `Repaint()`；不发请求 |
+| `DrawHeader()` / `DrawInputArea()` / `DrawActionBar()` / `DrawOutputArea()` | 各区块绘制；输入区含字数、「使用 System Prompt」开关、「附上选中的 .cs 脚本」开关（请求中禁用），开关打开时调用 `DrawContextStatus()`；操作栏为「设置…」+「审查选中脚本」（W4-01，请求中禁用）+ 主按钮（发送 / 停止 / 正在停止…）+「清空」；W3-05 输出区按 `_outputSegments` 分段：普通文本用 `wordWrappedLabel`（`Trim('\n')`），代码块调 `DrawCodeBlock`，空输出显示「（尚无输出）」 |
+| `DrawReviewInputArea()` | W4-01：审查输入区——有 `_reviewInput` 时 HelpBox 显示 `FormatSummary`（超预算用 Warning）+ Foldout「预览带行号文本（前 10 行）」（展开显示 `BuildPreview`）；选不中时黄色 HelpBox `审查输入：{_reviewError}` |
 | `DrawCodeBlock(index, block)` | W3-05：绘制一个代码块——helpBox 外层 + 标题栏（`FormatCodeBlockTitle`）+「复制代码 / 已复制 ✓」按钮（无正文禁用）+ 等宽正文（Tab 显示为 4 空格、自动折行、`CalcHeight` 预计算高度）；空块显示 `（空代码块）` / `（代码尚未输出）` |
 | `GetCodeStyle()` / `GetMonospaceFont()` | W3-05：创建 / 缓存等宽代码样式与系统等宽字体（`Font.CreateDynamicFontFromOSFont`，进程级静态缓存；失败记 Warning 回退默认字体） |
 | `CopyCodeBlock(index, block)` | W3-05：把代码正文（不含围栏与语言标记）写入 `EditorGUIUtility.systemCopyBuffer`，置 `_copiedCodeIndex` / `_copiedFlashUntil`（1.5 秒），打印 `FormatCopyLog` 并 `Repaint()` |
@@ -980,8 +1059,9 @@ OnEditorUpdate()（EditorApplication.update）
 - 附上选中脚本（W3-04）：输入区开关默认勾选，切换即写 `EditorPrefs`；请求中禁用。开关打开时实时显示当前选中脚本的路径 / 用量 / 截断警告 / 整条请求估算；发送时重新读盘并写入输出区 `[上下文] 已附带脚本：…` 或 `[上下文] 未附带脚本：原因`；成功后 Console 打印 `上下文打包：… usage.prompt_tokens=…`。选不中脚本不阻塞发送。
 - 窗口在请求期间关闭：`OnDisable` 取消订阅与请求；`SendAsync` 恢复后先判断 `this == null` 再决定是否写 UI。
 - 代码块（W3-05）：输出区里每个 ` ``` ` 围栏代码块显示为 helpBox 分区（标题栏 = 语言 + `#编号` + 行数 + 字符数，未闭合追加 ` · 未闭合`；右侧「复制代码」按钮）；正文等宽字体、长行自动折行（不出现横向滚动条）；复制只把**代码正文**写入剪贴板（无围栏 / 语言标记 / 截断注释），按钮 1.5 秒内显示「已复制 ✓」并打印 `已复制代码块 #…` 日志；空代码块显示占位并禁用复制。流式中未闭合代码块实时显示、可复制已收到部分；点「清空」后分段与复制状态清空。
+- 审查输入（W4-01）：审查输入区随 Project 选中自动刷新；选中 `.cs` 显示路径 / 文件名 / 总行数 / 字符数 / 带行号后字符与 token 估算，带行号后超过 8,000 字符时 HelpBox 转为 Warning 并提示「W4-01 不截断」；折叠可预览前 10 行带行号文本；选不中时黄色提示原因（与 W3-04 同文案）。点按钮或菜单 `Tools/AI 助手/审查选中脚本` 才打 Console 日志（成功 Log / 失败 Warning），**不发请求**；请求进行中按钮禁用。
 
-**维护注意**：不要在 `OnGUI` 中直接创建/发送请求或做重计算；读脚本只经 `ContextPacker.TryReadSelectedScript`（失败返回原因、不抛异常），不要在窗口里直接 `File.ReadAllText`；`Selection.selectionChanged` 与 `EditorApplication.update` 必须在 `OnDisable` 取消订阅，避免窗口销毁后回调空引用；新增按钮时同步更新 `GetPrimaryButtonState`、禁用条件与 `finally` 状态恢复路径；改停止/取消文案时同步 `AIAssistantWindowTests`；改 System Prompt 开关文案 / 默认值时同步 `EditorPrefs` 键与 `docs/practice/W3-03-system-prompt-compare.md`；改上下文提示 / 日志文案时同步 `ContextPackerTests`、`AIAssistantWindowTests` 与 `docs/practice/W3-04-context-pack-notes.md`；围栏解析 / 语言名 / 标题 / 统计文案改动同步 `CodeBlockParserTests` 与 `docs/practice/W3-05-code-block-notes.md`；**外层已有 Output ScrollView 时不要在 `DrawCodeBlock` 里再嵌套自定义样式的 ScrollView**（DarkSkin 滚动条样式参数传错会每帧刷 `horizontalscrollbardownbutton` 警告）；复制用 `block.Content` 原文，不要改成折行 / Tab 替换后的 `displayCode`。
+**维护注意**：不要在 `OnGUI` 中直接创建/发送请求或做重计算；读脚本只经 `ContextPacker.TryReadSelectedScript`（失败返回原因、不抛异常），不要在窗口里直接 `File.ReadAllText`；`Selection.selectionChanged` 与 `EditorApplication.update` 必须在 `OnDisable` 取消订阅，避免窗口销毁后回调空引用；新增按钮时同步更新 `GetPrimaryButtonState`、禁用条件与 `finally` 状态恢复路径；改停止/取消文案时同步 `AIAssistantWindowTests`；改 System Prompt 开关文案 / 默认值时同步 `EditorPrefs` 键与 `docs/practice/W3-03-system-prompt-compare.md`；改上下文提示 / 日志文案时同步 `ContextPackerTests`、`AIAssistantWindowTests` 与 `docs/practice/W3-04-context-pack-notes.md`；围栏解析 / 语言名 / 标题 / 统计文案改动同步 `CodeBlockParserTests` 与 `docs/practice/W3-05-code-block-notes.md`；**外层已有 Output ScrollView 时不要在 `DrawCodeBlock` 里再嵌套自定义样式的 ScrollView**（DarkSkin 滚动条样式参数传错会每帧刷 `horizontalscrollbardownbutton` 警告）；复制用 `block.Content` 原文，不要改成折行 / Tab 替换后的 `displayCode`；改审查输入文案 / 行号格式 / 日志时同步 `ScriptReviewInputTests` 与 `docs/practice/W4-01-review-input-notes.md`。
 
 ### 7.6 `AIAssistantSettingsWindow.cs`（设置窗口）
 
@@ -1026,8 +1106,9 @@ OnEditorUpdate()（EditorApplication.update）
 | `AIAssistantWindowTests.cs` | 12 | 主按钮状态机：空闲有/无输入、请求中、请求中且输入为空仍可停、已点停止 → 「正在停止…」禁用；停止文案：有内容报保留字数、无内容报尚未收到；`FormatContextLog`：未截断全量发送 / 已截断报未发送字符数 / 未附带脚本报原因与 `prompt_tokens`；`FormatCopyLog`：C# 代码块报编号 / 语言 / 字符数、无语言块显示「代码」 | 只测 `AIAssistantWindow` 的 `internal static` 纯逻辑（不创建窗口、不联网）；改按钮文案、停止提示、上下文日志或复制日志文案后同步 |
 | `ContextPackerTests.cs` | 24 | `IsCSharpScriptPath` 大小写与非法值（6 用例）；`EstimateTokens` 0/1/2/3/8000（5 用例）；`Pack`：未超限原样、恰好 8,000 不截断、超限截断并计未发送字符、按换行回退、换行过早不回退、空/null、非法参数抛异常；`BuildUserMessage`：脚本在问题前、`csharp` 代码块、截断提示（头部 + 代码块注释）、问题 trim / null；`FormatUsage` 未截断 / 截断；`EstimateInputTokens` 合计 | 纯字符串测试，不读盘不依赖 `Selection`；`Pack` 断言的换行边界示例为每行 11 字符 × 900 行（上限内回到换行 → 7,997 字符）；**改提示词文案或用量文案时同步** |
 | `CodeBlockParserTests.cs` | 18 | 空 / 纯文本；标准三节回复 → 文本 + 闭合 `csharp` 块 + 文本；代码正文不含围栏 / 语言 / `\r`；多代码块保持顺序与中间文本；未闭合块（含仅起始围栏空块）；空闭合块 0 行；无语言围栏显示「代码」；CRLF 归一；缩进围栏与大写语言 `CS`；行内反引号不触发；结束围栏带文字不闭合；`DescribeCodeBlocks`（无块 / 已闭合 / 未闭合 / 多个混合）；`GetLanguageDisplayName` 别名与回退；`FormatCodeBlockTitle`（闭合 / 未闭合 / 非法参数抛异常）；代码内 `## 结论` 字样不切出文本 | 纯字符串测试，不依赖 GUI / 剪贴板 / 网络；`Parse` 断言的 `Content` 为无末尾换行、行间 `\n`；**改围栏规则、语言名、标题或统计文案时同步** |
+| `ScriptReviewInputTests.cs` | 30 | `NormalizeNewLines`（CRLF / 单 CR / null）；`CountLines` 9 个用例（空 / 单行 / 末尾换行 / 中间空行 / 单独换行 / CRLF）；`BuildNumberedContent`：基础前缀、两位数行号右对齐（` 1 \| l1` / `10 \| l10`）、空行 `2 \|` 无尾随空格、保留 Tab 缩进、空 / null；`Prepare`：路径 / 文件名 / 统计 / 带行号长度 / token、反斜杠路径与 CRLF 归一、空文件 0 行、空白路径抛 `ArgumentException`；`ExceedsBudget` 8,000 边界（7,996 字符单行恰好 8,000 不超、+1 超）；`FormatSummary` / `FormatLog` 精确文案、超预算提示、null 占位；`BuildPreview` 截断 + 页脚、限额内原样、空文件占位、null | 纯字符串测试，不读盘不依赖 `Selection`；**改行号格式、统计口径、摘要 / 日志 / 预览文案或预算边界时同步**；8,000 边界用例按「单行 N 字符 → 带行号长度 = 4 + N」计算 |
 
-**怎么跑**：Unity 菜单 `Window → General → Test Runner` → `EditMode` → `Run All`，应为 **116 passed**。根据 `AGENTS.md` 要求，改完代码、提示文案或错误信息后**全量跑一遍**。
+**怎么跑**：Unity 菜单 `Window → General → Test Runner` → `EditMode` → `Run All`，应为 **146 passed**。根据 `AGENTS.md` 要求，改完代码、提示文案或错误信息后**全量跑一遍**。
 
 **扩展测试约定**：新测试放对应文件（或按新主题新建文件并在此表加行）；不读真实 Key、不写仓库目录、不依赖网络；涉及 `internal` 成员可直接调用（同一程序集 `Assembly-CSharp-Editor`）。
 
@@ -1043,6 +1124,8 @@ OnEditorUpdate()（EditorApplication.update）
 | `docs/practice/W3-03-system-prompt-compare.md` | W3-03 有 / 无 System Prompt 对比记录：Prompt 四要素、请求体与日志对比、结构检查结果（未启用三节全缺 / 启用三节完整）与复现步骤 |
 | `docs/practice/W3-04-context-pack-notes.md` | W3-04 上下文打包实测记录：选中 `AIAssistantWindow.cs` 原文 21,297 → 发送 7,955 字符、估算 4,007 / 实际 `prompt_tokens=2,409`；未带脚本 25 tokens；实现要点、复现步骤与边界（截断只留开头、token 粗估偏保守等） |
 | `docs/practice/W3-05-code-block-notes.md` | W3-05 代码块解析与一键复制：验收结果、实现要点、嵌套 ScrollView 样式警告的踩坑与修复、复现步骤与边界 |
+| `docs/practice/W4-01-review-input-notes.md` | W4-01 审查输入准备：行号与行数口径、`BadExample.cs` 实测（33 行 / 1,072 字符 / 带行号 1,231 字符 / 约 616 tokens）、验收步骤与设计取舍 |
+| `Assets/Scripts/Test/BadExample.cs` | W4-01/W4-04 代码审查评测用埋雷脚本（运行时程序集）：4 雷 = `Update` 每帧 `new List`、每帧 `GetComponent`、`_target` 未判空、`public float moveSpeed` 命名 / 可见性；每处带「雷 N」注释，**发给模型审查前需去掉** |
 
 ### 7.9 `SseParser.cs`（SSE 增量解析器）
 
@@ -1231,6 +1314,56 @@ OnEditorUpdate()（EditorApplication.update）
 - 新增片段类型 / 字段时保留 `IsCode=false` 文本段的 `IsClosed=true` 约定，并检查窗口 `DrawOutputArea` 的分支与 `DescribeCodeBlocks` 统计。
 - 不要在 Core 里引用 `AIAssistantWindow` 或 `UnityEditor.GUI` 类型（保持纯逻辑可单测）。
 
+### 7.14 `ScriptReviewInput.cs`（审查输入准备）
+
+- **位置 / 命名空间**：`Assets/Editor/Core/ScriptReviewInput.cs`，`UnityAiAssistant.Editor.Core`
+- **类型**：`public static class ScriptReviewInput`；嵌套 `public sealed class ReviewInput`
+- **职责**：W4-01 代码审查输入准备——从选中 `.cs` 读取**全文**（不截断），转成带行号文本（`N | 原文`，行号右对齐、空行 `N |`），统计行数 / 字符数 / token 粗估，提供窗口摘要、Console 验收日志与折叠预览文案。纯逻辑不依赖 Unity API，读盘只经 `TryReadSelectedScript`。
+- **依赖**：`System`、`System.Collections.Generic`、`System.Globalization`、`System.Text`；调用 `ContextPacker.TryReadSelectedScriptText` 与 `ContextPacker.EstimateTokens` / `MaxScriptChars`（无直接 `UnityEditor` 引用）。
+
+**常量**：
+
+| 成员 | 值 / 说明 |
+|---|---|
+| `LineNumberSeparator` | `" \| "`：行号与正文之间的分隔（实际拼接用 `"N \| 原文"`，空行只写 `"N \|"`） |
+| `DefaultPreviewLines` | `10`：窗口折叠预览默认显示的最大行数 |
+
+**`ReviewInput`（不可变视图，只读属性）**：
+
+| 属性 | 类型 | 说明 |
+|---|---|---|
+| `AssetPath` / `FileName` | `string` | 归一化后的 Asset 路径 / 路径末段文件名 |
+| `Content` | `string` | 换行归一化为 `\n` 后的原文（未截断） |
+| `NumberedContent` | `string` | 带行号文本（每行 `N \| 原文`，行间 `\n`，无末尾换行） |
+| `LineCount` | `int` | 总行数（空文本 0 行；末尾换行不额外加行） |
+| `CharCount` / `NumberedCharCount` | `int` | 原文字符数 / 带行号文本字符数 |
+| `EstimatedTokens` | `int` | `ContextPacker.EstimateTokens(NumberedCharCount)`（2 字符 ≈ 1 token，向上取整） |
+| `ExceedsBudget` | `bool` | `NumberedCharCount > ContextPacker.MaxScriptChars`（8,000）：只提示、不截断 |
+
+**方法**：
+
+| 方法 | 说明 |
+|---|---|
+| `NormalizeNewLines(text)` | `\r\n`、`\r` → `\n`；null / 空 → `""` |
+| `CountLines(text)` | 行数口径：空 0 行；末尾换行不加行（`"a\nb\n"` → 2）；中间空行照算；`"\n"` → 1 |
+| `BuildNumberedContent(text)` | 每行 `N \| 原文`；行号按总行数位数右对齐（1~9 行宽 1，10~99 行宽 2）；空行只写 `N \|`；保留 Tab / 缩进；空文本 → `""` |
+| `Prepare(assetPath, sourceText)` | 纯函数：归一化路径（`\\` → `/`）与换行 → 拆文件名 → 生成带行号文本与统计；`assetPath` 空白抛 `ArgumentException`，`sourceText` null 按空处理 |
+| `FormatSummary(input)` | 窗口摘要：`审查输入：{路径}` + `文件名：… ｜ 总行数：… 行 ｜ 字符数：… 字符 ｜ 带行号后：… 字符（约 … tokens）`；`ExceedsBudget` 追加超预算提示；null → `审查输入：未准备` |
+| `FormatLog(input)` | Console 日志：`[AI 助手] 审查输入：{路径}；文件名 {文件名}；总行数 {N} 行；字符数 {M} 字符；带行号后 {K} 字符（约 {T} tokens）。`；`ExceedsBudget` 追加 `已超过上下文打包预算（8,000 字符），未截断。`；null → `[AI 助手] 审查输入：未准备。` |
+| `BuildPreview(input, maxLines = 10)` | 带行号文本前 `maxLines` 行 + `…（其余 X 行未显示，共 Y 行）`；空文件 → `（空文件，0 行）`；null → `""`；`maxLines <= 0` → `""` |
+| `TryReadSelectedScript(out input, out error)` | Unity API：调用 `ContextPacker.TryReadSelectedScriptText` 取全文（错误文案与 W3-04 相同）→ `Prepare`；失败返回 false，不抛异常 |
+| `ExtractFileName(path)` / `SplitNormalizedLines(normalized)`（private） | 取路径末段；按 `\n` 切行并去掉末尾换行产生的空尾项（`CountLines` 与 `BuildNumberedContent` 共用同一口径） |
+
+**调用关系**：
+- `AIAssistantWindow.RefreshReviewInput`（随 `OnEnable` / `Selection.selectionChanged` / `RefreshSelectedScript`）调用 `TryReadSelectedScript` 刷新 `_reviewInput` / `_reviewError`；`DrawReviewInputArea` 用 `FormatSummary` / `BuildPreview` 绘制；`PrepareReviewInput` 用 `FormatLog` 打 Console 日志。
+- `ScriptReviewInputTests` 30 个覆盖全部纯逻辑；`Selection` 读盘与界面需在 Unity 窗口手工验收（记录见 `docs/practice/W4-01-review-input-notes.md`）。
+
+**维护注意**：
+- 行号格式（`N | 原文`、对齐、空行）与统计口径改动时同步 `ScriptReviewInputTests` 与 `docs/practice/W4-01-review-input-notes.md`；W4-02 的审查 Prompt 与 JSON `line` 字段以本类的行号口径为准（第 i 行 = `i`，1 起）。
+- 改摘要 / 日志 / 预览文案时同步 `ScriptReviewInputTests`；错误原因不在本类维护（统一走 `ContextPacker.TryReadSelectedScriptText`）。
+- 不要在本类做截断或清洗（如去掉「雷 N」注释）；它们属于审查 Prompt 设计（W4-02）与评测预处理（W4-04）。
+- `ExceedsBudget` 按带行号文本长度判断（真正发给模型的文本），不是原文字符数。
+
 ---
 
 ## 8. 配置、外部接口与日志
@@ -1326,6 +1459,8 @@ data: [DONE]
 | `[AI 助手] 上下文打包：未附带脚本（未启用）；服务端 usage.prompt_tokens=25。` | W3-04 未附带脚本（开关关闭，或开关打开但选不中脚本时括号内为原因） | Log |
 | `[AI 助手] 输出区代码块：共 1 个代码块（均已闭合），共 58 字符。` | W3-05 回复成功：识别到的代码块数量、是否存在未闭合块、正文总字符数；无块时为 `未发现代码块。` | Log |
 | `[AI 助手] 已复制代码块 #1（C#，58 字符）到剪贴板。` | W3-05 点击「复制代码」：编号、语言显示名（无语言为「代码」）与正文字符数 | Log |
+| `[AI 助手] 审查输入：Assets/Scripts/Test/BadExample.cs；文件名 BadExample.cs；总行数 33 行；字符数 1,072 字符；带行号后 1,231 字符（约 616 tokens）。` | W4-01 点击「审查选中脚本」/ 菜单 `Tools/AI 助手/审查选中脚本`：路径、文件名、总行数、字符数与带行号后的估算；带行号后超 8,000 字符时追加 `已超过上下文打包预算（8,000 字符），未截断。` | Log |
+| `[AI 助手] 无法准备审查输入：当前没有选中任何资源：请先在 Project 窗口选中一个 .cs 脚本` | W4-01 未选中 / 场景对象 / 文件夹 / 非 `.cs` / 读取失败时的中文原因（与 W3-04 共用文案） | Warning |
 | `[LLMClient] 第 n/3 次流式请求失败（Kind）：原因，x 秒后重试。` | 流式自动重试前（仅尚未输出内容时） | Warning |
 | `[LLMClient] 流式请求超时（超过 30 秒没有收到新内容）：...` | 流式空闲超时 | Warning |
 | `[LLMClient] 流式响应提前结束（未收到 [DONE] 或 finish_reason）：...` / `流式响应返回错误：...` | 流被截断 / 接口 error 块 / 非法 JSON | Warning |
@@ -1410,6 +1545,7 @@ data: [DONE]
 | [`docs/practice/W3-03-system-prompt-compare.md`](practice/W3-03-system-prompt-compare.md) | W3-03 有 / 无 System Prompt 对比记录 |
 | [`docs/practice/W3-04-context-pack-notes.md`](practice/W3-04-context-pack-notes.md) | W3-04 上下文打包实测记录、设计要点与边界 |
 | [`docs/practice/W3-05-code-block-notes.md`](practice/W3-05-code-block-notes.md) | W3-05 代码块解析与一键复制：验收、实现要点、滚动条样式警告踩坑与修复 |
+| [`docs/practice/W4-01-review-input-notes.md`](practice/W4-01-review-input-notes.md) | W4-01 审查输入准备：行号规则、`BadExample.cs` 实测、验收与边界 |
 
 ### 10.2 术语表
 

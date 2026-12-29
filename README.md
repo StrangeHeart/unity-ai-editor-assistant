@@ -12,14 +12,15 @@
 
 ```
 Assets/              Unity 资源（脚本、场景、编辑器扩展）
-  Editor/Core/        LLMClient、LLMConfig、LLMResult、SystemPrompt、ContextPacker、CodeBlockParser、SseParser、SseDownloadHandler
-  Editor/UI/          AI 助手聊天窗口（含代码块渲染与一键复制）、设置窗口
-  Tests/Editor/       EditMode 测试（116 个）
+  Editor/Core/        LLMClient、LLMConfig、LLMResult、SystemPrompt、ContextPacker、ScriptReviewInput、CodeBlockParser、SseParser、SseDownloadHandler
+  Editor/UI/          AI 助手聊天窗口（含审查输入区、代码块渲染与一键复制）、设置窗口
+  Tests/Editor/       EditMode 测试（146 个）
+  Scripts/Test/       BadExample.cs（W4-01 / W4-04 代码审查评测用埋雷脚本，4 个雷用注释标记）
   Scenes/             默认场景 SampleScene
 Packages/            包依赖清单（manifest.json）
 ProjectSettings/     Unity 工程设置
 docs/ARCHITECTURE.md 项目说明与架构（时间线 / 调用流程 / 每个脚本说明 / 扩展约定）
-docs/weekly/         周复盘（week1.md、week2.md）
+docs/weekly/         周复盘（week1.md、week2.md、week3.md）
 docs/practice/       练习与审查记录
 .cursorignore        Cursor 索引排除 Unity 生成目录与工程文件
 .gitignore           忽略 Library/Temp/Logs/UserSettings 等本机缓存
@@ -43,4 +44,5 @@ Unity Hub → Projects → Add → 选择本目录（或在 `F:\Projects\unity-a
 
 本项目对应 8 周「Unity × AI」学习计划（2026-12-16 ~ 2027-02-09），
 **第 1、2 周已完成（12-22 提前收官）**：编辑器内已跑通「提问 → 请求 → 回复 / 可读报错 / 可取消 / Key 安全存储」的最小闭环。
-**第 3 周已完成（2026-12-25 ~ 12-26 提前完成，6/6）**：W3-01 接入 SSE 流式输出（回复逐字显示），W3-02「停止」主按钮（点击后中止请求、保留已输出内容、可再次发送），W3-03 System Prompt 与固定输出结构（`## 结论` → `## 代码` → `## 注意事项`，窗口开关可做有无对比，对比记录见 `docs/practice/W3-03-system-prompt-compare.md`），W3-04 上下文打包（选中 `.cs` 脚本后按 8,000 字符预算截断并拼到问题前，窗口显示字符 / token 估算与截断提示，实测记录见 `docs/practice/W3-04-context-pack-notes.md`），W3-05 输出区代码块渲染与一键复制（` ``` ` 代码块带 helpBox、等宽自动折行与标题栏，「复制代码」只复制正文不含围栏、按钮短暂显示「已复制 ✓」，记录见 `docs/practice/W3-05-code-block-notes.md`），W3-06 第 3 周复盘 `docs/weekly/week3.md` 与 `AGENTS.md` v0.3（已知坑补充 SSE 断行 / 空闲超时 / 上下文截断 / 嵌套 ScrollView 样式警告等）；**116 个 EditMode 测试全绿**；下一步第 4 周 W4-01 读取选中脚本并准备审查输入（先写 `BadExample.cs`）。
+**第 3 周已完成（2026-12-25 ~ 12-26 提前完成，6/6）**：W3-01 接入 SSE 流式输出（回复逐字显示），W3-02「停止」主按钮（点击后中止请求、保留已输出内容、可再次发送），W3-03 System Prompt 与固定输出结构（`## 结论` → `## 代码` → `## 注意事项`，窗口开关可做有无对比，对比记录见 `docs/practice/W3-03-system-prompt-compare.md`），W3-04 上下文打包（选中 `.cs` 脚本后按 8,000 字符预算截断并拼到问题前，窗口显示字符 / token 估算与截断提示，实测记录见 `docs/practice/W3-04-context-pack-notes.md`），W3-05 输出区代码块渲染与一键复制（` ``` ` 代码块带 helpBox、等宽自动折行与标题栏，「复制代码」只复制正文不含围栏、按钮短暂显示「已复制 ✓」，记录见 `docs/practice/W3-05-code-block-notes.md`），W3-06 第 3 周复盘 `docs/weekly/week3.md` 与 `AGENTS.md` v0.3（已知坑补充 SSE 断行 / 空闲超时 / 上下文截断 / 嵌套 ScrollView 样式警告等）。
+**第 4 周进行中（代码审查，2026-12-29 起）**：W4-01 审查输入准备——窗口「审查输入」区随选中显示 `.cs` 文件名 / 总行数 / 字符数 / 带行号后 token 估算，可折叠预览前 10 行带行号文本（每行 `N | 原文`）；操作栏「审查选中脚本」按钮或菜单 `Tools/AI 助手/审查选中脚本` 读取全文并在 Console 打印路径与行数（不截断，超 8,000 字符仅提示），记录见 `docs/practice/W4-01-review-input-notes.md`；`Assets/Scripts/Test/BadExample.cs` 已埋好 4 个雷作为评测素材（注释标「雷 N」，发给模型前需去掉）。**146 个 EditMode 测试全绿**；下一步 W4-02 设计审查 Prompt 与输出 Schema（JSON 数组：`line / severity / issue / suggestion`）。
