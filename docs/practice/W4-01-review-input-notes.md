@@ -93,3 +93,5 @@
 ## 六、下一步
 
 - W4-02：设计审查 Prompt 与输出 Schema（固定审查项：GC/内存、空引用、性能、命名与可读性、Unity 生命周期、热更边界；要求返回 JSON 数组，字段 `line / severity / issue / suggestion`；失败时降级纯文本）。审查 Prompt 的代码块直接使用 `ReviewInput.NumberedContent`，模型输出的 `line` 即对应这里的行号。
+
+> 后续变化（W4-02）：按钮 / 菜单入口由 `PrepareReviewInput()`（只准备输入、不发请求）改为 `ReviewSelectedScript()`（发起审查请求并解析），`RefreshReviewInput()` 保留；详见 `docs/practice/W4-02-review-prompt-notes.md` 与 `docs/ARCHITECTURE.md` §6.12。
