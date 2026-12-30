@@ -305,5 +305,64 @@ namespace UnityAiAssistant.Editor.Tests
             Assert.AreEqual(1, retried.ToolCalls.Count);
             Assert.AreEqual("rename_objects", retried.ToolCalls[0].Name);
         }
+
+        // ---------- W5-04：多轮工具对话请求体 ----------
+
+        private const string SampleMessages = "[{\"role\":\"system\",\"content\":\"sys\"},{\"role\":\"user\",\"content\":\"给所有 Cube 加 Prop_ 前缀\"}]";
+
+        [Test]
+        public void BuildMessagesRequestBody_WithoutTools_MatchesExpectedFieldOrder()
+        {
+            string json = LLMClient.BuildMessagesRequestBody("deepseek-chat", SampleMessages, 1024, null);
+
+            Assert.AreEqual(
+                "{\"model\":\"deepseek-chat\",\"messages\":" + SampleMessages + ",\"stream\":false,\"max_tokens\":1024}",
+                json);
+        }
+
+        [Test]
+        public void BuildMessagesRequestBody_WithTools_AppendsToolsAndToolChoice()
+        {
+            string toolsJson = "[{\"type\":\"function\"}]";
+
+            string json = LLMClient.BuildMessagesRequestBody("deepseek-chat", SampleMessages, 1024, toolsJson);
+
+            Assert.AreEqual(
+                "{\"model\":\"deepseek-chat\",\"messages\":" + SampleMessages +
+                ",\"stream\":false,\"max_tokens\":1024,\"tools\":[{\"type\":\"function\"}],\"tool_choice\":\"auto\"}",
+                json);
+        }
+
+        [Test]
+        public void BuildMessagesRequestBody_TrimsWhitespaceAndSkipsBlankTools()
+        {
+            string json = LLMClient.BuildMessagesRequestBody("deepseek-chat", "  " + SampleMessages + "\n", 2048, "   ");
+
+            Assert.AreEqual(
+                "{\"model\":\"deepseek-chat\",\"messages\":" + SampleMessages + ",\"stream\":false,\"max_tokens\":2048}",
+                json);
+        }
+
+        [Test]
+        public void BuildMessagesRequestBody_EscapesModelName()
+        {
+            string json = LLMClient.BuildMessagesRequestBody("model\"x", SampleMessages, 512, null);
+
+            StringAssert.StartsWith("{\"model\":\"model\\\"x\",\"messages\":", json);
+        }
+
+        [Test]
+        public void BuildMessagesRequestBody_KeepsToolMessagesVerbatim()
+        {
+            const string messages =
+                "[{\"role\":\"system\",\"content\":\"sys\"},{\"role\":\"user\",\"content\":\"改名\"}," +
+                "{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"call_0\",\"type\":\"function\",\"function\":{\"name\":\"rename_objects\",\"arguments\":\"{\\\"keyword\\\":\\\"Cube\\\",\\\"prefix\\\":\\\"Prop_\\\"}\"}}]}," +
+                "{\"role\":\"tool\",\"tool_call_id\":\"call_0\",\"content\":\"{\\\"ok\\\":true}\"}]";
+
+            string json = LLMClient.BuildMessagesRequestBody("deepseek-chat", messages, 1024, "[{\"type\":\"function\"}]");
+
+            StringAssert.Contains("\"messages\":" + messages + ",\"stream\":false", json);
+            StringAssert.EndsWith(",\"tools\":[{\"type\":\"function\"}],\"tool_choice\":\"auto\"}", json);
+        }
     }
 }

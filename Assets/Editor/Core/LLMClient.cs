@@ -32,7 +32,10 @@ namespace UnityAiAssistant.Editor.Core
     /// - W5-03：非流式 <see cref="SendChatAsync"/> 支持可选 toolsJson（<see cref="EditorToolDefinitions.BuildToolsJson()"/> 生成的
     ///   tools 数组）——请求体追加 "tools" 与 "tool_choice":"auto"；响应解析 choices[0].message.tool_calls 到
     ///   <see cref="LLMResult.ToolCalls"/>（模型只决定调用哪个工具与参数，不执行）。未传 toolsJson 时请求体与旧版逐字节一致。
-    ///   流式请求暂不支持 tool_calls 增量（W5-04 的工具调用轮次同样走非流式，最终总结轮再决定是否流式）。
+    ///   流式请求暂不支持 tool_calls 增量。
+    /// - W5-04：新增 <see cref="SendChatWithMessagesAsync"/>：用完整 messages JSON 数组发起非流式请求（工具调用多轮对话：
+    ///   system / user / assistant(tool_calls) / tool），toolsJson 可继续携带或在总结轮传 null；重试 / 取消 / 解析逻辑与
+    ///   <see cref="SendChatAsync"/> 共用同一个重试循环。
     /// </summary>
     public sealed class LLMClient
     {
@@ -113,6 +116,61 @@ namespace UnityAiAssistant.Editor.Core
             string toolsLog = string.IsNullOrWhiteSpace(toolsJson) ? string.Empty : $"，已附带工具定义（{toolsJson.Trim().Length} 字符）";
             Debug.Log($"{LogPrefix} POST {url}（{DescribeSystemPrompt(systemPrompt)}{toolsLog}）\n请求体: {requestJson}");
 
+            return await SendRequestWithRetryAsync(url, requestJson, cancellationToken);
+        }
+
+        /// <summary>
+        /// W5-04：用完整的 messages JSON 数组发起非流式请求（工具调用多轮对话用）。
+        /// messagesJson 由 <see cref="ToolConversation.ToMessagesJson"/> 生成（system / user / assistant(tool_calls) / tool）；
+        /// toolsJson 传入时继续附带工具定义（模型可继续请求工具），为 null / 空白时不发 tools 字段（强制总结轮）。
+        /// 超时、重试、取消、错误分类与响应解析都与 <see cref="SendChatAsync"/> 完全一致。
+        /// </summary>
+        /// <param name="messagesJson">完整的 messages JSON 数组（非空）。</param>
+        /// <param name="cancellationToken">用于取消请求（含重试等待）。</param>
+        /// <param name="toolsJson">可选 tools JSON 数组；为 null / 空白时不发 tools 字段。</param>
+        /// <param name="maxTokens">本次请求的 max_tokens（默认 <see cref="DefaultMaxTokens"/>）。</param>
+        public async Task<LLMResult> SendChatWithMessagesAsync(
+            string messagesJson,
+            CancellationToken cancellationToken = default,
+            string toolsJson = null,
+            int maxTokens = DefaultMaxTokens)
+        {
+            if (string.IsNullOrWhiteSpace(messagesJson))
+            {
+                throw new ArgumentException("messagesJson 不能为空。", nameof(messagesJson));
+            }
+
+            if (maxTokens <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(maxTokens), "max_tokens 必须大于 0。");
+            }
+
+            if (!_config.IsValid)
+            {
+                return LLMResult.Failure(LLMResult.ErrorKind.ConfigError, _config.ValidationError);
+            }
+
+            if (cancellationToken.IsCancellationRequested)
+            {
+                return LLMResult.Failure(LLMResult.ErrorKind.Cancelled, "请求已取消。");
+            }
+
+            string requestJson = BuildMessagesRequestBody(_config.Model, messagesJson, maxTokens, toolsJson);
+            string url = _config.ChatCompletionsUrl;
+            string toolsLog = string.IsNullOrWhiteSpace(toolsJson)
+                ? "，不带 tools（总结轮）"
+                : $"，已附带工具定义（{toolsJson.Trim().Length} 字符）";
+            Debug.Log($"{LogPrefix} POST {url}（多轮消息{toolsLog}）\n请求体: {requestJson}");
+
+            return await SendRequestWithRetryAsync(url, requestJson, cancellationToken);
+        }
+
+        /// <summary>
+        /// 发送已拼好的请求体并按 <see cref="LLMResult.IsRetryable"/> 自动重试（SendChatAsync / SendChatWithMessagesAsync 共用）。
+        /// 所有失败都转成 <see cref="LLMResult"/> 返回，不抛异常。
+        /// </summary>
+        private async Task<LLMResult> SendRequestWithRetryAsync(string url, string requestJson, CancellationToken cancellationToken)
+        {
             int totalAttempts = _maxRetries + 1;
             LLMResult lastResult = null;
 
@@ -714,6 +772,26 @@ namespace UnityAiAssistant.Editor.Core
 
             string trimmedTools = toolsJson.Trim();
             return json.Substring(0, json.Length - 1) + ",\"tools\":" + trimmedTools + ",\"tool_choice\":\"auto\"}";
+        }
+
+        /// <summary>
+        /// W5-04：用完整 messages JSON 数组拼装非流式请求体（多轮工具对话）。
+        /// 字段顺序与旧请求体一致：model / messages / stream:false / max_tokens，可选 tools + tool_choice。
+        /// JsonUtility 不能直接嵌入原始 JSON 数组，所以 messages 与 tools 做字符串拼接（与 W5-03 的 tools 处理一致）。
+        /// </summary>
+        internal static string BuildMessagesRequestBody(string model, string messagesJson, int maxTokens, string toolsJson)
+        {
+            StringBuilder builder = new StringBuilder();
+            builder.Append("{\"model\":\"").Append(EditorToolDefinitions.EscapeJsonString(model ?? string.Empty)).Append("\",\"messages\":");
+            builder.Append((messagesJson ?? string.Empty).Trim());
+            builder.Append(",\"stream\":false,\"max_tokens\":").Append(maxTokens);
+            if (!string.IsNullOrWhiteSpace(toolsJson))
+            {
+                builder.Append(",\"tools\":").Append(toolsJson.Trim()).Append(",\"tool_choice\":\"auto\"");
+            }
+
+            builder.Append('}');
+            return builder.ToString();
         }
 
         /// <summary>日志里标注本次请求是否带 System Prompt（含字符数），方便在 Console 区分对比的两组请求。</summary>

@@ -46,9 +46,13 @@ namespace UnityAiAssistant.Editor.UI
     /// 「保存到 Assets/Editor/Generated」：写盘前必弹确认框（同名文件提示覆盖），由 <see cref="GeneratedScriptWriter"/>
     /// 校验目录护栏（只允许该目录内形如 `{类名}.cs` 的文件）并落盘，成功后触发 `AssetDatabase.Refresh` 刷新编译，
     /// 不自动执行生成的脚本。
-    /// W5-03 起新增「工具调用（W5-03：只选择，不执行）」区：点「测试工具选择」把输入框指令与 4 个工具 Schema
+    /// W5-03 起新增「工具调用」区：点「仅测试选择」把输入框指令与 4 个工具 Schema
     /// （<see cref="EditorToolDefinitions"/>：create_object / rename_objects / set_property / add_component）发给模型，
-    /// 只展示模型返回的 tool call（工具名 + 参数 JSON），**不执行任何场景操作**（执行器与两轮回调在 W5-04）。
+    /// 只展示模型返回的 tool call（工具名 + 参数 JSON），不执行任何场景操作。
+    /// W5-04 起同一区新增「执行 AI 操作」：模型返回 tool_calls 后先弹确认框（列出工具名与参数），确认后由
+    /// <see cref="ToolExecutor"/> 调用 Unity Editor API 执行（每个调用一个 Undo 组，可 Ctrl+Z 撤销；找不到对象只报错不硬改），
+    /// 再把执行结果作为 role = "tool" 消息经 <see cref="ToolConversation"/> 回传给模型总结；
+    /// 任务未完成时模型可继续请求工具（最多 <see cref="ToolAgentPrompt.MaxToolRounds"/> 轮，之后不带 tools 强制总结）。
     /// </summary>
     public class AIAssistantWindow : EditorWindow
     {
@@ -181,14 +185,20 @@ namespace UnityAiAssistant.Editor.UI
         /// <summary>W5-01：「已复制 ✓」提示的截止时间（EditorApplication.timeSinceStartup 秒）。</summary>
         private double _copiedGeneratedFlashUntil;
 
-        /// <summary>W5-03：最近一次「测试工具选择」模型返回的 tool call 列表（只展示，不执行）。</summary>
+        /// <summary>W5-03 / W5-04：最近一轮模型返回的 tool call 列表（W5-04 起与 _lastToolResults 一一对应）。</summary>
         private List<ToolCall> _lastToolCalls = new List<ToolCall>();
 
-        /// <summary>W5-03：工具选择区的状态提示（空指令 / 请求失败 / 已返回等）。</summary>
+        /// <summary>W5-04：最近一轮工具调用的执行结果（与 _lastToolCalls 一一对应；「仅测试选择」时为空）。</summary>
+        private List<ToolExecutionResult> _lastToolResults = new List<ToolExecutionResult>();
+
+        /// <summary>W5-03 / W5-04：工具区的状态提示（空指令 / 等待确认 / 执行完成 / 失败 / 已取消等）。</summary>
         private string _lastToolCallStatus;
 
-        /// <summary>W5-03：是否正在请求模型选择工具（结果区显示「正在请求模型选择工具…」）。</summary>
+        /// <summary>W5-03：是否正在「仅测试选择」请求中（结果区显示「正在请求模型选择工具…」）。</summary>
         private bool _isSelectingTool;
+
+        /// <summary>W5-04：是否正在执行 AI 操作（请求 → 确认 → 执行 → 回传结果 → 总结）。</summary>
+        private bool _isRunningToolAgent;
 
         /// <summary>「点击停止 → 请求真正结束」的计时器，仅用于 Console 日志验证 1 秒内结束。</summary>
         private System.Diagnostics.Stopwatch _stopStopwatch;
@@ -484,7 +494,7 @@ namespace UnityAiAssistant.Editor.UI
                 "流程：输入需求 → 点「生成脚本」→ 在「脚本生成」区点「保存到 Assets/Editor/Generated」→ 弹确认框 → 保存并刷新编译。",
                 EditorStyles.wordWrappedMiniLabel);
             EditorGUILayout.LabelField(
-                "工具选择（W5-03）：输入框写指令（如「把 Cube 改名」）→ 点「工具调用」区「测试工具选择」→ 查看模型返回的 tool call（只展示，不执行）。",
+                "工具调用（W5-04）：输入框写指令（如「给所有 Cube 加 Prop_ 前缀并标记 static」）→ 点「执行 AI 操作」→ 确认框点「执行」→ 自动改场景（Ctrl+Z 可撤销）→ 模型总结。",
                 EditorStyles.wordWrappedMiniLabel);
             _showHeaderHelp = EditorGUILayout.Foldout(_showHeaderHelp, "使用说明（点击展开 / 收起）", true);
             if (!_showHeaderHelp)
@@ -514,9 +524,13 @@ namespace UnityAiAssistant.Editor.UI
                 "窗口「脚本生成」区显示类名、建议保存路径 Assets/Editor/Generated/{类名}.cs、检查清单与代码预览并可「复制脚本」；" +
                 "保存脚本（W5-02）：点「保存到 Assets/Editor/Generated」会先弹确认框（同名文件提示将覆盖），" +
                 "只允许写入该目录、保存后触发 Unity 刷新编译，不会自动执行生成的脚本。\n" +
-                "工具调用（W5-03）：在输入框写指令（如「把 Cube 改名」），点「工具调用」区「测试工具选择」——" +
+                "工具调用（W5-03）：在输入框写指令（如「把 Cube 改名」），点「工具调用」区「仅测试选择」——" +
                 "请求附带 4 个工具 Schema（create_object / rename_objects / set_property / add_component），" +
-                "模型只返回要调用的工具名与参数 JSON，窗口只展示不执行；执行器与两轮回调在 W5-04。\n" +
+                "模型只返回要调用的工具名与参数 JSON，窗口只展示不执行。\n" +
+                "工具执行（W5-04）：点「执行 AI 操作」——模型返回 tool call 后先弹确认框（列出将要执行的工具与参数），" +
+                "点「执行」后由 ToolExecutor 调用 Unity Editor API 改场景（全部注册 Undo，可用 Ctrl+Z 撤销；" +
+                "找不到对象 / 组件只报错不硬改）；执行结果作为 role = \"tool\" 消息回传给模型，由模型用中文总结。" +
+                $"若任务未完成，模型可继续请求工具（最多 {ToolAgentPrompt.MaxToolRounds} 轮工具调用，之后不带 tools 再请求一次强制总结）。\n" +
                 "Key 来源（环境变量 / 临时输入 / 仓库外本地配置）见左侧「设置…」；请求体与结果打印到 Console。",
                 MessageType.Info);
             EditorGUILayout.Space(4f);
@@ -694,13 +708,15 @@ namespace UnityAiAssistant.Editor.UI
         }
 
         /// <summary>
-        /// W5-03：工具选择区（只选择，不执行）——用输入框的指令 + 4 个工具 Schema 非流式请求模型，
-        /// 展示模型返回的 tool call（工具名 + 参数 JSON）；不执行任何场景操作（执行器在 W5-04）。
-        /// 四种状态：正在请求 / 有结果（列表）/ 尚无结果 / 状态提示（空指令、失败、没有返回 tool call 等）。
+        /// W5-03 / W5-04：工具调用区——两个入口：
+        /// - 「执行 AI 操作」：请求模型（附带 4 个工具定义）→ 模型返回 tool call → 弹确认框 → 执行（ToolExecutor，注册 Undo）
+        ///   → 把结果作为 tool 消息回传 → 模型总结；任务未完成时最多允许 <see cref="ToolAgentPrompt.MaxToolRounds"/> 轮工具调用；
+        /// - 「仅测试选择」：只展示模型返回的 tool call（工具名 + 参数 JSON），不弹确认框、不执行任何场景操作。
+        /// 有执行结果时在每条调用下方显示 ✓ / ✗ 结果行。
         /// </summary>
         private void DrawToolCallArea()
         {
-            EditorGUILayout.LabelField("工具调用（W5-03：只选择，不执行）", EditorStyles.boldLabel);
+            EditorGUILayout.LabelField("工具调用（W5-04：确认后执行 + 结果回传）", EditorStyles.boldLabel);
 
             using (new EditorGUILayout.HorizontalScope())
             {
@@ -708,22 +724,37 @@ namespace UnityAiAssistant.Editor.UI
                 {
                     if (GUILayout.Button(
                             new GUIContent(
-                                "测试工具选择",
-                                "用输入框的指令请求模型：附带 4 个工具定义（" + EditorToolDefinitions.NamesText + "），" +
-                                "只显示模型返回的 tool call（工具名 + 参数），不执行任何场景操作。"),
+                                "执行 AI 操作",
+                                "用输入框的指令请求模型（附带 4 个工具定义）：模型返回 tool call 后先弹确认框，确认后调用 Unity Editor API 执行" +
+                                "（自动注册 Undo，可用 Ctrl+Z 撤销），再把执行结果回传给模型总结；最多 " +
+                                ToolAgentPrompt.MaxToolRounds + " 轮工具调用。"),
                             GUILayout.Height(22f),
                             GUILayout.Width(112f)))
+                    {
+                        RunToolAgent();
+                    }
+
+                    if (GUILayout.Button(
+                            new GUIContent(
+                                "仅测试选择",
+                                "只让模型返回 tool call（工具名 + 参数 JSON），不弹确认框、不执行任何场景操作。"),
+                            GUILayout.Height(22f),
+                            GUILayout.Width(88f)))
                     {
                         SelectTool();
                     }
                 }
 
                 EditorGUILayout.LabelField(
-                    "输入框写「把 Cube 改名」等指令 → 点左侧按钮看模型选哪个工具",
+                    "写「给所有 Cube 加 Prop_ 前缀并标记 static」→ 点「执行 AI 操作」",
                     EditorStyles.wordWrappedMiniLabel);
             }
 
-            if (_isSelectingTool)
+            if (_isRunningToolAgent)
+            {
+                EditorGUILayout.LabelField("（正在执行 AI 操作：请求 → 确认 → 执行 → 回传结果…）", EditorStyles.wordWrappedMiniLabel);
+            }
+            else if (_isSelectingTool)
             {
                 EditorGUILayout.LabelField("（正在请求模型选择工具…）", EditorStyles.wordWrappedMiniLabel);
             }
@@ -738,13 +769,17 @@ namespace UnityAiAssistant.Editor.UI
                         EditorGUILayout.LabelField(
                             string.IsNullOrEmpty(call.ArgumentsJson) ? "（无参数）" : call.ArgumentsJson,
                             EditorStyles.wordWrappedMiniLabel);
+                        if (_lastToolResults != null && i < _lastToolResults.Count && _lastToolResults[i] != null)
+                        {
+                            EditorGUILayout.LabelField(_lastToolResults[i].FormatLine(), EditorStyles.wordWrappedMiniLabel);
+                        }
                     }
                 }
             }
             else if (string.IsNullOrEmpty(_lastToolCallStatus))
             {
                 EditorGUILayout.LabelField(
-                    "（尚无工具选择结果：在上方输入框写指令后点「测试工具选择」；W5-03 只展示模型返回的 tool call，不执行）",
+                    "（尚无工具调用：在上方输入框写指令后点「执行 AI 操作」；执行前会弹确认框，改动可用 Ctrl+Z 撤销）",
                     EditorStyles.wordWrappedMiniLabel);
             }
 
@@ -1640,10 +1675,257 @@ namespace UnityAiAssistant.Editor.UI
             }
         }
 
-        /// <summary>W5-03：清空工具选择结果与状态提示（新一次请求与「清空」复用）。</summary>
+        /// <summary>W5-04：点击「执行 AI 操作」（不等待，结果由 <see cref="RunToolAgentAsync"/> 回写界面）；请求进行中忽略重复点击。</summary>
+        private void RunToolAgent()
+        {
+            if (_isSending)
+            {
+                return;
+            }
+
+            _ = RunToolAgentAsync();
+        }
+
+        /// <summary>
+        /// W5-04：AI 操作主链路（工具执行 + 两轮回调）：
+        /// 输入框指令 + 4 个工具定义 → 非流式请求模型（<see cref="ToolConversation"/> 维护完整 messages）→
+        /// 模型返回 tool_calls → 弹确认框（列出工具名与参数，取消则场景不变）→ <see cref="ToolExecutor.Execute"/> 逐个执行
+        /// （注册 Undo）→ 执行结果作为 role = "tool" 消息回传 → 下一轮让模型总结。
+        /// 任务未完成时模型可继续请求工具，最多 <see cref="ToolAgentPrompt.MaxToolRounds"/> 轮；达到上限后不带 tools
+        /// 再请求一次强制总结。取消 / 失败与普通发送一致（保留已执行改动与已输出内容，按钮恢复「发送」）。
+        /// </summary>
+        private async Task RunToolAgentAsync()
+        {
+            string instruction = _inputText.Trim();
+            if (instruction.Length == 0)
+            {
+                _lastToolCallStatus = ToolAgentPrompt.FormatEmptyInstructionStatus();
+                Debug.LogWarning(ToolAgentPrompt.FormatEmptyInstructionLog());
+                Repaint();
+                return;
+            }
+
+            ResetToolCallState();
+
+            LLMConfig config = LLMConfig.Load();
+            if (!config.IsValid)
+            {
+                _lastToolCallStatus = $"AI 操作失败：{config.ValidationError}";
+                AppendOutput($"> [AI 操作] {instruction}\n[配置错误] {config.ValidationError}\n\n");
+                return;
+            }
+
+            string toolsJson = EditorToolDefinitions.BuildToolsJson();
+            ToolConversation conversation = new ToolConversation(ToolAgentPrompt.SystemPrompt, instruction);
+            int executedCount = 0;
+            int round = 0;
+            bool finished = false;
+
+            _isSending = true;
+            _isRunningToolAgent = true;
+            _stopRequested = false;
+            _stopStopwatch = null;
+            _requestCts = new CancellationTokenSource();
+
+            // 验收依据：Console 打印附带几个工具定义、tools JSON 长度与指令原文。
+            Debug.Log(ToolAgentPrompt.FormatRequestLog(instruction, EditorToolDefinitions.All.Length, toolsJson.Length));
+            AppendOutput($"> [AI 操作] {instruction}\n");
+            AppendOutput(
+                $"[工具] 附带 {EditorToolDefinitions.All.Length} 个工具定义（{EditorToolDefinitions.NamesText}）；" +
+                "模型返回 tool call 后先确认再执行（可 Ctrl+Z 撤销），执行结果回传给模型总结。\n");
+            Repaint();
+
+            try
+            {
+                LLMClient client = new LLMClient(config);
+                while (round < ToolAgentPrompt.MaxToolRounds)
+                {
+                    round++;
+                    _lastToolCallStatus = $"正在请求模型（第 {round} 轮）…";
+                    Debug.Log(ToolAgentPrompt.FormatRoundRequestLog(round, conversation.MessageCount));
+                    Repaint();
+
+                    LLMResult result = await client.SendChatWithMessagesAsync(
+                        conversation.ToMessagesJson(),
+                        _requestCts.Token,
+                        toolsJson);
+
+                    if (this == null)
+                    {
+                        return; // 窗口在等待期间被关闭
+                    }
+
+                    if (!result.IsSuccess)
+                    {
+                        if (result.Kind == LLMResult.ErrorKind.Cancelled)
+                        {
+                            _lastToolCallStatus = ToolAgentPrompt.FormatStoppedStatus();
+                            AppendOutput($"{ToolAgentPrompt.FormatStoppedOutputNotice(executedCount)}\n\n");
+                            finished = true;
+                            break;
+                        }
+
+                        string attemptsText = result.Attempts > 1 ? $"（共尝试 {result.Attempts} 次）" : string.Empty;
+                        _lastToolCallStatus = $"AI 操作失败（第 {round} 轮）：{result.ErrorMessage}{attemptsText}";
+                        AppendOutput($"[请求失败] {result.ErrorMessage}{attemptsText}\n\n");
+                        finished = true;
+                        break;
+                    }
+
+                    if (!result.HasToolCalls)
+                    {
+                        string content = (result.Content ?? string.Empty).Trim();
+                        if (round == 1)
+                        {
+                            _lastToolCallStatus = ToolAgentPrompt.FormatNoToolCallStatus(result.FinishReason);
+                            Debug.LogWarning(ToolAgentPrompt.FormatNoToolCallLog(result.FinishReason));
+                            AppendOutput($"{ToolAgentPrompt.FormatNoToolCallOutputNotice(result.FinishReason)}\n");
+                            if (content.Length > 0)
+                            {
+                                AppendOutput($"{content}\n");
+                            }
+                        }
+                        else
+                        {
+                            AppendOutput($"[AI 总结] {(content.Length > 0 ? content : "（模型没有返回总结文字）")}\n");
+                            _lastToolCallStatus = ToolAgentPrompt.FormatCompletedStatus(round, executedCount);
+                            Debug.Log(ToolAgentPrompt.FormatCompletedLog(round, executedCount));
+                        }
+
+                        AppendOutput(
+                            $"（tokens: prompt={result.PromptTokens}, completion={result.CompletionTokens}, total={result.TotalTokens}, finish_reason={result.FinishReason}）\n\n");
+                        finished = true;
+                        break;
+                    }
+
+                    // 模型返回 tool_calls：先展示并弹确认框；取消则本轮及后续都不执行，场景不变。
+                    List<ToolCall> calls = new List<ToolCall>(result.ToolCalls);
+                    _lastToolCalls = calls;
+                    _lastToolResults = new List<ToolExecutionResult>();
+                    _lastToolCallStatus = ToolAgentPrompt.FormatPendingConfirmStatus(calls, round);
+                    Debug.Log(ToolAgentPrompt.FormatToolCallsLog(round, calls));
+                    AppendOutput($"[模型第 {round} 轮] 请求调用 {calls.Count} 个工具：{ToolCall.FormatCallsInline(calls)}\n");
+                    Repaint();
+
+                    bool confirmed = EditorUtility.DisplayDialog(
+                        ToolAgentPrompt.ConfirmTitle,
+                        ToolAgentPrompt.FormatConfirmMessage(calls, round),
+                        ToolAgentPrompt.ConfirmOkButton,
+                        ToolAgentPrompt.ConfirmCancelButton);
+
+                    if (this == null)
+                    {
+                        return; // 窗口在等待期间被关闭
+                    }
+
+                    if (!confirmed)
+                    {
+                        _lastToolCallStatus = ToolAgentPrompt.FormatConfirmCancelledStatus();
+                        Debug.Log(ToolAgentPrompt.FormatConfirmCancelledLog(round));
+                        AppendOutput($"[已取消] 第 {round} 轮工具调用未执行，场景未修改。\n\n");
+                        finished = true;
+                        break;
+                    }
+
+                    conversation.AddAssistantToolCalls(result.Content, calls);
+                    for (int i = 0; i < calls.Count; i++)
+                    {
+                        ToolCall call = calls[i];
+                        ToolExecutionResult exec = ToolExecutor.Execute(call);
+                        _lastToolResults.Add(exec);
+                        conversation.AddToolResult(ToolConversation.EffectiveCallId(call, i), exec.ToToolMessageContent());
+                        executedCount++;
+                        Debug.Log(exec.FormatLog(i + 1));
+                        AppendOutput($"[执行 #{i + 1}] {exec.FormatLine()}\n");
+                    }
+
+                    _lastToolCallStatus =
+                        $"第 {round} 轮已执行 {calls.Count} 个工具调用（{ToolExecutionResult.FormatSummary(_lastToolResults)}），正在回传结果…";
+                    Debug.Log(ToolAgentPrompt.FormatExecutedLog(round, _lastToolResults));
+                    Repaint();
+                }
+
+                if (!finished)
+                {
+                    // 达到工具调用轮次上限：不再执行新工具，不带 tools 再请求一次，强制模型总结。
+                    _lastToolCallStatus = ToolAgentPrompt.FormatRoundLimitStatus();
+                    Debug.Log(ToolAgentPrompt.FormatRoundLimitLog());
+                    AppendOutput(
+                        $"[轮次上限] 已执行 {ToolAgentPrompt.MaxToolRounds} 轮工具调用，不再执行新的工具调用；改为让模型总结。\n");
+                    Repaint();
+
+                    round++;
+                    string summarySystem = ToolAgentPrompt.SystemPrompt + "\n" + ToolAgentPrompt.SummaryInstruction;
+                    LLMResult summary = await client.SendChatWithMessagesAsync(
+                        conversation.ToMessagesJson(summarySystem),
+                        _requestCts.Token,
+                        toolsJson: null);
+
+                    if (this == null)
+                    {
+                        return;
+                    }
+
+                    if (summary.IsSuccess)
+                    {
+                        string content = (summary.Content ?? string.Empty).Trim();
+                        AppendOutput($"[AI 总结] {(content.Length > 0 ? content : "（模型没有返回总结文字）")}\n");
+                        AppendOutput(
+                            $"（tokens: prompt={summary.PromptTokens}, completion={summary.CompletionTokens}, total={summary.TotalTokens}, finish_reason={summary.FinishReason}）\n\n");
+                        _lastToolCallStatus = ToolAgentPrompt.FormatCompletedStatus(round, executedCount);
+                        Debug.Log(ToolAgentPrompt.FormatCompletedLog(round, executedCount));
+                    }
+                    else if (summary.Kind == LLMResult.ErrorKind.Cancelled)
+                    {
+                        _lastToolCallStatus = ToolAgentPrompt.FormatStoppedStatus();
+                        AppendOutput($"{ToolAgentPrompt.FormatStoppedOutputNotice(executedCount)}\n\n");
+                    }
+                    else
+                    {
+                        string attemptsText = summary.Attempts > 1 ? $"（共尝试 {summary.Attempts} 次）" : string.Empty;
+                        _lastToolCallStatus = $"AI 操作失败（总结轮）：{summary.ErrorMessage}{attemptsText}";
+                        AppendOutput($"[请求失败] {summary.ErrorMessage}{attemptsText}\n\n");
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                // LLMClient 已把网络/解析问题转成 LLMResult；这里兜底处理未预期异常，避免静默丢失。
+                Debug.LogError($"[AI 助手] AI 操作时发生未预期异常：{ex}");
+                if (this != null)
+                {
+                    _lastToolCallStatus = $"AI 操作失败：未预期异常：{ex.Message}";
+                    AppendOutput($"[请求失败] 未预期异常：{ex.Message}\n\n");
+                }
+            }
+            finally
+            {
+                bool stopRequestedByUser = _stopRequested;
+                CancellationTokenSource cts = _requestCts;
+                _requestCts = null;
+                _isSending = false;
+                _isRunningToolAgent = false;
+                _stopRequested = false;
+                _stopStopwatch = null;
+                cts?.Dispose();
+
+                if (stopRequestedByUser)
+                {
+                    Debug.Log("[AI 助手] AI 操作已停止，按钮已恢复为「发送」。");
+                }
+
+                if (this != null)
+                {
+                    Repaint();
+                }
+            }
+        }
+
+        /// <summary>W5-03 / W5-04：清空工具调用结果、执行结果与状态提示（新一次请求与「清空」复用）。</summary>
         private void ResetToolCallState()
         {
             _lastToolCalls = new List<ToolCall>();
+            _lastToolResults = new List<ToolExecutionResult>();
             _lastToolCallStatus = null;
         }
 
