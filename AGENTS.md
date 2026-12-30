@@ -1,7 +1,7 @@
-# AGENTS.md — 项目约定 v0.4
+# AGENTS.md — 项目约定 v0.5
 
 > 任何 AI（Cursor / Copilot / 其他助手）在本仓库写代码前**先读本文件**。人也要照它 review。
-> 上次更新：2026-12-29（v0.4：新增 §9 评测基线（W4-04：4 雷 5 次全检出、行号 100%、误报 0）；已知坑补充答案注释、模型输出需程序归一排序、富文本尖括号、报告落盘与表格转义、评测期 500 重试、外部编辑器跳行）。
+> 上次更新：2026-12-30（v0.5：W5-01 生成脚本——测试 280 → 339；已知坑补充「生成脚本 max_tokens 截断与 finish_reason」「代码预览必须逐行绘制」「生成目录不入库」）。
 
 ## 1. 项目是什么
 
@@ -18,7 +18,7 @@
 | 程序集 | 仅 Editor 侧（`Assets/Editor/` → `Assembly-CSharp-Editor`）；**不涉及热更**（无 HybridCLR / YooAsset），不引入第三方 DLL，除非先讨论并说明理由 |
 | 命名空间 | 根 `UnityAiAssistant`，按层：`UnityAiAssistant.Editor.Core` / `.Tools` / `.UI` |
 | AI 编码工具 | Cursor；LLM 走 **OpenAI 兼容接口**（默认 DeepSeek，`baseUrl` / `model` 可配置） |
-| 测试 | Unity Test Framework 1.1.33：EditMode 测试放 `Assets/Tests/Editor/`（编入 `Assembly-CSharp-Editor`，无需 asmdef；当前 **280 个**）；**改完代码 / 提示文案 / 接口 / 常量 / 错误信息后全量 Run All** |
+| 测试 | Unity Test Framework 1.1.33：EditMode 测试放 `Assets/Tests/Editor/`（编入 `Assembly-CSharp-Editor`，无需 asmdef；当前 **339 个**）；**改完代码 / 提示文案 / 接口 / 常量 / 错误信息后全量 Run All** |
 
 ## 3. 目录结构
 
@@ -93,6 +93,9 @@ README.md
 - **外部编辑器跳行依赖配置（W4-03）**：`AssetDatabase.OpenAsset(script, line)` 的跳行取决于 `Preferences > External Tools` 所配脚本编辑器（VS / Rider / VS Code 支持行号）；脚本被删 / 改名 / 0 行脚本会失败，`ReviewIssueLocator` 返回中文原因并把 `路径:行号` 写剪贴板兜底；`TryOpenAtLine` 不在 EditMode 单测里调用。
 - **审查报告落盘与表格转义（W4-05）**：报告写到**项目根目录**（`Application.dataPath` 上一级）的 `review-report-yyyyMMdd-HHmmss.md` 与 `review-report.md`，不进 `Assets/`、由 `.gitignore` 的 `/review-report*.md` 忽略；UTF-8 无 BOM；「修复前」只取 `ReviewInput.Content` 原文（越界 / 空行 / 缺原文写明原因，不编造代码），「修复后」只是模型建议方向（Schema 无改后代码）；Markdown 表格单元格必须折成单行并转义竖线，否则多行建议会破版；导出 / 复制失败只写状态行 + Warning，不抛异常、不弹阻塞对话框。
 - **评测期间服务端瞬时 500（W4-04）**：DeepSeek 偶发 `HTTP 500 internal_error`，评测脚本按退避重试（最多 3 次、间隔 3 秒）并记录 `attempts`；失败轮次不计为「检出 0」，重试后的有效样本才计入 5 轮。
+- **生成脚本会被 `max_tokens` 截断（W5-01）**：默认 `max_tokens=1024` 对完整 Editor 工具脚本偏小，模型会在代码中间停住且 `finish_reason="length"`，旧逻辑仍按成功解析 → 用户看到「显示不全、复制出来明显错误」的半截脚本。**生成脚本请求必须传 `ScriptGenerationPrompt.MaxTokens = 4096`**；`LLMResult` 暴露 `FinishReason`（流式 / 非流式都回填，`WithAttempts` 保留），窗口把 `finish_reason == "length"` 作为截断传入 `GeneratedScriptParser.Parse(reply, truncated)` 直接判失败（不展示 / 不复制）；另用 `HasBalancedBraces`（忽略注释、普通 / 逐字 / 插值字符串与字符字面量）兜底大括号不配平的输出中断。
+- **预览整段文字 + 固定高度会裁掉末尾（W5-01）**：IMGUI 里把整段代码塞进一个 `Label` 并预先估算高度，在窄窗口 / 中文折行 / 长行时会低估高度，末尾几行被裁且滚不到。代码预览与输出区代码块改为**逐行绘制**（每行一个等宽 `Label` / `LabelField`，高度由 IMGUI 按当前宽度计算），滚动区高度自适应（`Clamp(估算高度, 140, max(300, 窗高 × 0.55))`），Tab 只按 4 空格显示、复制仍用原文 `Code`。
+- **生成目录与导出产物不入库（W5-01）**：`Assets/Editor/Generated/`（W5-01 建议保存目录，W5-02 起写入）与 `Assets/Editor/Generated.meta` 已加入 `.gitignore`；生成脚本属于本机产出，不要用 `git add -f` 把它们提交（`.meta` 正常随资源提交的规则仅适用于受控资源）。
 
 ---
 
@@ -109,4 +112,4 @@ README.md
 - **局限**：单文件 26 行、单模型、默认温度、5 次；只代表「显式性能 / 空引用 / 命名」类问题的小文件基线，不能推断大文件或其他模型；严重度在边界会波动，UI 依赖 `GetSortedIssues()` 程序排序；评测数据由离线脚本调用与窗口相同的 Prompt / 解析器 / 请求体得到（窗口手工复现步骤见记录 §8）。
 
 ---
-_变更记录：v0.0 项目初始化草稿（2026-12-15）→ v0.1 补全环境、命名、目录边界、红线与验收（2026-12-17）→ v0.2 更新 Key 存储与三级优先级、网络红线（http/https、禁止重定向、失败转 LLMResult、Abort 主线程）、测试全量要求、新增「已知坑」（2026-12-22，W2-06）→ v0.2 补充 `docs/ARCHITECTURE.md` 目录与验收同步项（2026-12-22）。→ v0.3 补充 SSE 流式红线（按字节缓冲整行 UTF-8 解码、空闲超时、仅未输出前重试、取消保留内容、回调加锁）、已知坑新增 SSE 跨块、流式重试、token 粗估 / 上下文截断、嵌套 ScrollView 样式警告、改文案同步测试、导入期改文件→ v0.4 新增 §9 评测基线（W4-04）、已知坑新增答案注释、模型输出需程序归一排序、`richText = false`、报告落盘与表格转义、评测期 500 重试、外部编辑器跳行（2026-12-29，W4-06）。_
+_变更记录：v0.0 项目初始化草稿（2026-12-15）→ v0.1 补全环境、命名、目录边界、红线与验收（2026-12-17）→ v0.2 更新 Key 存储与三级优先级、网络红线（http/https、禁止重定向、失败转 LLMResult、Abort 主线程）、测试全量要求、新增「已知坑」（2026-12-22，W2-06）→ v0.2 补充 `docs/ARCHITECTURE.md` 目录与验收同步项（2026-12-22）。→ v0.3 补充 SSE 流式红线（按字节缓冲整行 UTF-8 解码、空闲超时、仅未输出前重试、取消保留内容、回调加锁）、已知坑新增 SSE 跨块、流式重试、token 粗估 / 上下文截断、嵌套 ScrollView 样式警告、改文案同步测试、导入期改文件→ v0.4 新增 §9 评测基线（W4-04）、已知坑新增答案注释、模型输出需程序归一排序、`richText = false`、报告落盘与表格转义、评测期 500 重试、外部编辑器跳行（2026-12-29，W4-06）→ v0.5 测试数 280 → 339，已知坑新增生成脚本 `max_tokens` 截断与 `finish_reason`、代码预览逐行绘制、生成目录不入库（2026-12-30，W5-01）。_
