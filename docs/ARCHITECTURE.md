@@ -1,7 +1,7 @@
 # 项目说明与架构（从建项到当前）
 
 > 仓库：`unity-ai-editor-assistant`  
-> 最后更新：2026-12-30 ｜ 对应代码状态：`e03757f` ｜ 阶段：第 5 周进行中（W5-01、W5-02 已完成，共 361 个测试）  
+> 最后更新：2026-12-30 ｜ 对应代码状态：`60873b5` ｜ 阶段：第 5 周进行中（W5-01 ~ W5-03 已完成，共 411 个测试）  
 > 维护约定：本文档只写**已经发生的事实**；每次任务收尾按 [§9 维护清单](#9-如何扩展本文档维护约定) 补充。新增/修改脚本、调用链、配置项、错误类型后必须同步本文件。
 
 ## 目录
@@ -13,7 +13,7 @@
 | [3. 目录结构](#3-目录结构) | 每个目录 / 文件的用途 | 找文件 |
 | [4. 改动时间线](#4-改动时间线从建项开始) | 建项至今每次提交改了什么 | 回顾 / 交接 |
 | [5. 架构与模块职责](#5-架构与模块职责) | 分层、依赖、模块关系 | 改代码前 |
-| [6. 代码调用流程](#6-代码调用流程) | 发送、配置、重试、取消、停止按钮、System Prompt、上下文打包、审查输入准备、审查请求与结果解析、审查结果列表与定位、审查报告导出、自然语言生成脚本与截断检测、生成脚本保存与目录护栏、设置页 | 调试 / 面试讲流程 |
+| [6. 代码调用流程](#6-代码调用流程) | 发送、配置、重试、取消、停止按钮、System Prompt、上下文打包、审查输入准备、审查请求与结果解析、审查结果列表与定位、审查报告导出、自然语言生成脚本与截断检测、生成脚本保存与目录护栏、工具 Schema 与 tool_calls 选择、设置页 | 调试 / 面试讲流程 |
 | [7. 脚本说明](#7-脚本说明) | 每个脚本的职责、成员、调用关系 | 改某个脚本前 |
 | [8. 配置、外部接口与日志](#8-配置外部接口与日志) | 配置文件、请求体、Console 日志 | 排查请求问题 |
 | [9. 如何扩展本文档](#9-如何扩展本文档维护约定) | 补充模板与检查清单 | 每次任务收尾 |
@@ -38,9 +38,9 @@
 
 ## 2. 项目概览
 
-**是什么**：在 Unity Editor 中接入大模型（LLM）的编辑器工具。已实现「在编辑器窗口里向 DeepSeek（OpenAI 兼容接口）流式提问并显示回复」「代码审查（选中脚本 → 结构化问题列表 → 点击定位 → 导出报告）」两个闭环，并完成「自然语言生成 Editor 脚本」（W5-01 生成 → 校验 → 显示 → 复制；W5-02 保存确认 → 目录护栏 → 写入 `Assets/Editor/Generated/` → 刷新编译）；后续向 Tool Calling 驱动编辑器操作扩展。
+**是什么**：在 Unity Editor 中接入大模型（LLM）的编辑器工具。已实现「在编辑器窗口里向 DeepSeek（OpenAI 兼容接口）流式提问并显示回复」「代码审查（选中脚本 → 结构化问题列表 → 点击定位 → 导出报告）」「自然语言生成 Editor 脚本（W5-01 生成 → 校验 → 显示 → 复制；W5-02 保存确认 → 目录护栏 → 写入 `Assets/Editor/Generated/` → 刷新编译）」三个闭环，并完成 Tool Calling 的「工具 Schema 与 `tool_calls` 解析」（W5-03 只选择不执行）；后续 W5-04 接入本地执行器与两轮回调。
 
-**当前能力（截至 2026-12-30，W5-02）**：
+**当前能力（截至 2026-12-30，W5-03）**：
 
 - 菜单 `Window/AI 助手` 打开聊天窗口：输入问题 → **流式**请求（SSE，`stream:true`）→ 回复逐块追加显示 → 结束显示 token 用量；非流式 `SendChatAsync` 仍保留可用。
 - **System Prompt 与固定输出结构**（W3-03）：请求默认带 `SystemPrompt.Default`（角色「Unity 资深工具工程师」+ 回答范围 + 硬约束 + 固定三节「`## 结论` → `## 代码`（` ```csharp ` 代码块）→ `## 注意事项`」）；窗口开关可关闭做对比（默认开启并持久化）；成功后 Console 打印结构检查结果。
@@ -53,11 +53,12 @@
 - **审查报告导出与复制**（W4-05）：审查结果列表下方新增「导出报告 (.md)」「复制报告」「复制问题清单」按钮行（仅解析成功且有 N 条问题时显示）。导出把「标题 + 元信息（生成时间 / 脚本 / 行数 / 模型）+ 概览 + 问题清单表 + 逐条修复前后对比」写入**项目根目录**两份 UTF-8（无 BOM）文件：`review-report-yyyyMMdd-HHmmss.md`（带时间戳存档）与 `review-report.md`（固定名，最新一份）；「修复前」取脚本原文对应行（越界 / 空行 / 缺原文写明原因），「修复后」如实标为模型建议方向；「复制报告」把完整 Markdown 写入剪贴板，「复制问题清单」写入紧凑清单（标题 + 每条 `路径:行号 / 问题 / 建议`）；按钮 1.5 秒显示「已复制 ✓」，状态行与 Console 给出结果。报告产物已加入 `.gitignore`（`/review-report*.md`）。
 - **自然语言生成 Editor 脚本**（W5-01）：在输入框写需求（如「批量给选中的物体加前缀」），点操作栏「生成脚本」→ 用**生成专用 System Prompt**（`ScriptGenerationPrompt.System`，1,076 字符：单个 `public class` + 类名与文件名一致 + 写全 using + 至少一个 `[MenuItem("Tools/...")]` + 无 TODO / 占位 + 改场景 / 重命名 / 写文件前 `EditorUtility.DisplayDialog` 确认并 `Undo.RegisterCompleteObjectUndo`）流式请求（`max_tokens=4096`，`finish_reason` 回填到 `LLMResult`）。回复由 `GeneratedScriptParser` 提取代码（优先 csharp 且含 `class` 的围栏块，兼容裸代码）、识别类名、给出建议保存路径 `Assets/Editor/Generated/{类名}.cs`，并做五项检查（using / `using UnityEngine;` / `using UnityEditor;` / `[MenuItem]` / 无占位符）。窗口「脚本生成」区显示类名、保存路径、行数 / 字符数、`✓ / ✗` 检查清单与**完整逐行等宽代码预览**（可滚动查看全部代码），支持「复制脚本」（1.5 秒「已复制 ✓」）与同名文件提醒；`finish_reason = "length"` 或大括号不配对时按解析失败处理并保留原始回复，**不展示 / 不复制半截脚本**；生成阶段**不写任何文件**（保存由 W5-02 按钮触发）。`Assets/Editor/Generated/` 已加入 `.gitignore`。
 - **生成脚本保存与安全护栏**（W5-02）：「脚本生成」区新增「保存到 Assets/Editor/Generated」按钮，保存顺序固定为**护栏 → 确认 → 落盘 → 刷新**：`GeneratedScriptWriter.InspectTarget` 做两道目录护栏（只允许 `Assets/Editor/Generated/{合法类名}.cs`，拒绝绝对路径 / 盘符 / `..` / 子目录 / 非法文件名，再用 `Path.GetFullPath` 校验前缀，越界连确认框都不弹）→ `EditorUtility.DisplayDialog` 模态确认（新文件「保存」；同名文件提示「覆盖不可撤销」、按钮「覆盖保存」）→ `TrySave` 写盘（UTF-8 无 BOM、末尾补换行、自动建目录；目标已存在且未确认覆盖时拒绝）→ 成功后 `AssetDatabase.Refresh()` 触发导入编译；**不自动执行生成的脚本**，需从菜单手动运行。取消 / 拒绝 / 失败都不改磁盘，并写状态行与 Console。窗口顶部使用说明改为默认折叠的 `Foldout`、`OnGUI` 整体可纵向滚动；底部「输出」区固定自适应高度（240~520px，内部可滚动）并在末尾显示 `—— 已到最底部（输出共 N 行 / M 字符）——`。
+- **工具 Schema 与 `tool_calls` 解析**（W5-03）：`EditorToolDefinitions` 定义 4 个编辑器工具（`create_object(prefabName, name, position)` / `rename_objects(keyword, prefix)` / `set_property(name, property, value)`（`property` 为 13 项枚举：`active`、`static`、`tag`、`layer`、`position.x~z`、`rotation.x~z`、`localScale.x~z`）/ `add_component(name, component)`）的中文 description 与 JSON Schema，导出仓库根 `tools.json`（单测逐字符比对防漂移）。`LLMClient.SendChatAsync` 新增可选 `toolsJson`，传入时请求体追加 `"tools":[...],"tool_choice":"auto"`（不传时与旧请求体逐字节一致），`ParseResponse` 解析 `choices[0].message.tool_calls` 到 `LLMResult.ToolCalls`（跳过残缺项；响应 `content` 为空也成功）。窗口操作栏下方新增「工具调用（W5-03：只选择，不执行）」区与「测试工具选择」按钮：输入指令（如「把 Cube 改名」）→ 非流式请求 → 展示模型返回的工具名与参数 JSON（`1. rename_objects` + `{"keyword": "Cube", "prefix": "Renamed_"}`），**不执行任何场景操作**；没有返回 tool call 时提示 `finish_reason` 并把原始回复追加到输出区。
 - 失败可读：超时 / 网络 / 401 / 402 / 429 / 5xx / 解析失败 / 未配置 / 取消，分类给出中文提示。
 - 自动重试：对临时性错误按 1s、2s 退避重试，最多重试 2 次（共 3 次尝试）；流式下只在**尚未输出任何内容前**失败才重试。
 - 请求可停止：请求中主按钮变为「停止」，点击后下一帧中止 UnityWebRequest 并保留已输出内容，按钮恢复后可立即再次发送；关闭窗口自动取消。
 - API Key 安全存储：环境变量 / 设置页临时 Key（仅内存）/ 仓库外本地配置三级优先，另有旧位置回退；界面只显示掩码。
-- 361 个 EditMode 测试全绿；不进入 Player 构建（仅 Editor 程序集）。
+- 411 个 EditMode 测试全绿；不进入 Player 构建（仅 Editor 程序集）。
 
 **边界与技术栈**：
 
@@ -71,7 +72,7 @@
 | 测试 | Unity Test Framework 1.1.33，EditMode 测试 |
 | 依赖说明 | `com.boxqkrtm.ide.cursor`（Cursor 集成，生成 `.slnx` + SDK-style `.csproj`）；`.cursorignore` 排除 Unity 生成目录 |
 
-**红线与规范**：见仓库根目录 [`AGENTS.md`](../AGENTS.md)（当前 v0.4）。本文档不重复红线全文，只在涉及脚本时提示注意点。
+**红线与规范**：见仓库根目录 [`AGENTS.md`](../AGENTS.md)（当前 v0.7）。本文档不重复红线全文，只在涉及脚本时提示注意点。
 
 ---
 
@@ -98,14 +99,17 @@ unity-ai-editor-assistant/
 │  │  │  ├─ GeneratedScriptResult.cs  # W5-01：生成脚本解析结果（代码 / 类名 / 建议保存路径 / 行数 / 五项检查 / 原始回复）
 │  │  │  ├─ GeneratedScriptParser.cs  # W5-01：生成回复解析——代码提取、类名与保存路径、五项检查、截断与大括号配平判定、文案
 │  │  │  ├─ GeneratedScriptWriter.cs  # W5-02：生成脚本落盘——目录护栏（只允许 Assets/Editor/Generated/{类名}.cs）、覆盖保护、确认 / 保存 / 取消文案
+│  │  │  ├─ EditorToolDefinition.cs   # W5-03：工具参数 Schema（ToolParameter：String / EnumString / NumberArray）与工具定义（EditorToolDefinition）
+│  │  │  ├─ EditorToolDefinitions.cs  # W5-03：4 个编辑器工具定义（create_object / rename_objects / set_property / add_component）、SystemPrompt、tools JSON 导出
+│  │  │  ├─ ToolCall.cs              # W5-03：模型返回的一次工具调用模型（Id / Name / ArgumentsJson）与工具选择状态 / 日志 / 输出区文案
 │  │  │  ├─ CodeBlockParser.cs      # W3-05：按 ``` 围栏切分文本 / 代码块、语言显示名、标题与统计文案
 │  │  │  ├─ SseParser.cs            # SSE 增量解析（字节缓冲 → Delta / Done 事件，纯逻辑）
 │  │  │  └─ SseDownloadHandler.cs   # DownloadHandlerScript：收字节 → 喂解析器 → 事件入队
 │  │  └─ UI/                        # EditorWindow 面板
-│  │     ├─ AIAssistantWindow.cs           # 聊天窗口 Window/AI 助手（含审查输入区、审查请求、审查结果列表与定位、报告导出与复制、脚本生成 / 保存确认与代码预览、代码块渲染与复制）
+│  │     ├─ AIAssistantWindow.cs           # 聊天窗口 Window/AI 助手（含审查输入区、审查请求、审查结果列表与定位、报告导出与复制、工具选择区（W5-03 只选择不执行）、脚本生成 / 保存确认与代码预览、代码块渲染与复制）
 │  │     └─ AIAssistantSettingsWindow.cs   # 设置窗口 Window/AI 助手设置
-│  ├─ Tests/Editor/                 # EditMode 测试（361 个）
-│  │  ├─ LLMClientTests.cs          # 11 个：请求体（含 stream:true / System Prompt）/ 响应解析 / 错误体提取
+│  ├─ Tests/Editor/                 # EditMode 测试（411 个）
+│  │  ├─ LLMClientTests.cs          # 21 个：请求体（含 stream:true / System Prompt / tools）/ 响应解析（含 tool_calls）/ 错误体提取
 │  │  ├─ LLMConfigTests.cs          # 3 个：配置文件读取与校验
 │  │  ├─ LLMErrorHandlingTests.cs   # 16 个：状态码 / 中文提示 / 网络错误 / 重试判定
 │  │  ├─ LLMConfigSecurityTests.cs  # 14 个：Key 优先级 / 保存删除 / 掩码 / 路径偏好
@@ -122,6 +126,8 @@ unity-ai-editor-assistant/
 │  │  ├─ ScriptGenerationPromptTests.cs # 12 个：生成 Prompt 要素 / 单文件单类 / MenuItem / 安全底线 / BuildUserMessage / MaxTokens
 │  │  ├─ GeneratedScriptParserTests.cs  # 47 个：代码提取 / 类名 / 保存路径 / 五项检查 / 占位符 / 截断 / 大括号配平 / 文案
 │  │  ├─ GeneratedScriptWriterTests.cs  # 19 个：目录护栏 / 越界与非法路径拒绝 / 新建落盘与无 BOM / 覆盖保护 / 确认与状态文案
+│  │  ├─ EditorToolDefinitionsTests.cs  # 23 个：4 个工具定义 / 参数 Schema / 枚举与数组约束 / tools JSON（紧凑与缩进）/ tools.json 逐字符比对 / 转义与校验
+│  │  ├─ ToolCallTests.cs           # 17 个：构造归一 / 内联与列表文案 / 选择状态与日志 / 无 tool call 与空指令文案
 │  │  └─ AIAssistantWindowTests.cs  # 24 个：主按钮（5）+ 停止文案（2）+ 上下文日志（3）+ 复制日志（2）+ 审查日志与提示文案（9）+ 输出区底部提示（3）
 │  ├─ Scripts/Test/BadExample.cs    # W4-01/W4-04：代码审查评测用埋雷脚本（26 行，4 个雷；W4-04 已去掉答案注释；运行时程序集）
 │  └─ Scenes/SampleScene.unity      # 默认场景（未使用）
@@ -148,9 +154,11 @@ unity-ai-editor-assistant/
 │     ├─ W4-04-eval-record.md            # W4-04 埋雷脚本评测：答案表、评分口径、5 次结果、检出率与误报统计
 │     ├─ W4-05-export-report-notes.md    # W4-05 审查报告导出：报告结构、写盘约定、转义与边界
 │     ├─ W5-01-gen-script-notes.md       # W5-01 自然语言生成 Editor 脚本：Prompt / 解析 / 截断修正、试跑记录与边界
-│     └─ W5-02-save-guard-notes.md       # W5-02 生成脚本写入文件与安全护栏：目录护栏 / 确认框 / 落盘 / 界面修正与边界
-├─ AGENTS.md                        # 项目约定 v0.6（AI 协作前必读；§9 评测基线）
+│     ├─ W5-02-save-guard-notes.md       # W5-02 生成脚本写入文件与安全护栏：目录护栏 / 确认框 / 落盘 / 界面修正与边界
+│     └─ W5-03-tool-schema-notes.md      # W5-03 工具 Schema 与 tool_calls 解析：4 个工具 / 请求体与解析 / 试跑记录与边界
+├─ AGENTS.md                        # 项目约定 v0.7（AI 协作前必读；§9 评测基线）
 ├─ README.md                        # 仓库说明与入口
+├─ tools.json                       # W5-03：4 个工具 Schema 的缩进版导出（由 EditorToolDefinitions.BuildToolsJsonFileContent 生成，单测比对防漂移）
 ├─ .gitignore                       # 忽略 Library/Temp/Logs/UserSettings 等与导出 / 生成产物
 └─ .cursorignore                    # 让 Cursor 索引时跳过 Unity 生成目录与工程文件
 ```
@@ -162,7 +170,7 @@ unity-ai-editor-assistant/
 ## 4. 改动时间线（从建项开始）
 
 > 日期均为**实际提交日期**（与八周计划表里的「计划周日期」不同：第 2 周提前在 12-21 ~ 12-22 完成）。  
-> 统计：截至 `e03757f` 共 51 次提交（第 1 周 8 次 + 第 2 周前环境准备 3 次 + 第 2 周 10 次 + 文档与口径 2 次 + W3-01 2 次 + W3-02 2 次 + W3-03 2 次 + W3-04 2 次 + W3-05 2 次 + W3-06 1 次 + W4-01 2 次 + W4-02 2 次 + W4-03 2 次 + W4-04 2 次 + W4-05 2 次 + W4-06 2 次 + W4-06 收尾 1 次 + W4-06 统计收尾 1 次 + W5-01 1 次 + W5-01 文档同步 1 次 + W5-02 1 次）；其后本次 W5-02 文档同步提交 1 次不计入该口径。
+> 统计：截至 `60873b5` 共 52 次提交（第 1 周 8 次 + 第 2 周前环境准备 3 次 + 第 2 周 10 次 + 文档与口径 2 次 + W3-01 2 次 + W3-02 2 次 + W3-03 2 次 + W3-04 2 次 + W3-05 2 次 + W3-06 1 次 + W4-01 2 次 + W4-02 2 次 + W4-03 2 次 + W4-04 2 次 + W4-05 2 次 + W4-06 2 次 + W4-06 收尾 1 次 + W4-06 统计收尾 1 次 + W5-01 1 次 + W5-01 文档同步 1 次 + W5-02 1 次 + W5-03 1 次）；其后本次 W5-03 文档同步提交 1 次不计入该口径。
 
 ### 4.1 总览
 
@@ -174,7 +182,7 @@ unity-ai-editor-assistant/
 | 本文档与口径 | 2026-12-22 | 2 | 新增 `docs/ARCHITECTURE.md` 并同步入口；周复盘模板不再统计工时 |
 | 第 3 周（交互升级，完成） | 2026-12-25 ~ 12-26 | 11 | W3-01 SSE 流式输出（`SseParser`、`SseDownloadHandler`、`SendChatStreamAsync`、逐字显示，测试 40 → 53）；W3-02 停止按钮与请求取消（主按钮「发送 / 停止 / 正在停止…」切换、停止耗时日志，测试 53 → 60）；W3-03 System Prompt 与固定输出结构（`SystemPrompt` 常量 + 请求体 system 消息 + 窗口开关与结构检查，测试 60 → 69）；W3-04 上下文打包（`ContextPacker` 读取选中脚本、8k 预算截断 + 换行回退、token 粗估、拼到 user message 前、窗口状态提示与截断警告，测试 69 → 96）；W3-05 代码块渲染与一键复制（`CodeBlockParser` 围栏分段、等宽自动折行 + helpBox + 标题栏 + 复制按钮、未闭合块可复制，测试 96 → 116）；W3-06 第 3 周复盘 `docs/weekly/week3.md` 与 `AGENTS.md` v0.3 |
 | 第 4 周（代码审查，完成） | 2026-12-29 | 13 | W4-01 审查输入准备（`ScriptReviewInput` 读取选中 `.cs` 全文、行号前缀文本、行数与字符统计、窗口「审查输入」区与「审查选中脚本」按钮 / 菜单入口、`ContextPacker` 抽共用读取、`BadExample.cs` 埋雷素材，测试 116 → 146）；W4-02 审查 Prompt 与输出 Schema（`ReviewPrompt` 六类审查项 + JSON 数组 Schema、`CodeReviewResult` / `ReviewSeverity` 归一与排序、`ReviewResultParser` 容错解析与失败降级、窗口接入审查请求与统计日志，测试 146 → 211）；W4-03 审查结果列表 UI 与定位（`ReviewIssueLocator` 行号钳制 + 卡片 / 剪贴板 / 日志文案 + `AssetDatabase.OpenAsset` 跳行、窗口「审查结果」区可点击卡片 + 定位 / 复制 + 降级 / 0 条 / 审查中状态，测试 211 → 247）；W4-04 埋雷脚本评测（`BadExample.cs` 去掉答案注释，5 次审查 4/4 雷全检出、平均检出率 100%、误报 0、行号 100%、记录 `W4-04-eval-record.md`）；W4-05 导出审查报告与问题清单（`ReviewReportBuilder` / `ReviewReportWriter`、窗口「导出报告 (.md)」「复制报告」「复制问题清单」、测试 247 → 280）；W4-06 第 4 周复盘（`docs/weekly/week4.md` 量化数据 + `AGENTS.md` v0.4 新增 §9 评测基线与已知坑）；W4-06 收尾（`e831318` 补全 §4.7 第 4 周 7 条文档 / 复盘提交行、校正 4 条提交时间并更新进度标记） |
-| 第 5 周（脚本生成，进行中） | 2026-12-29 ~ 12-30 | 3 | W4-06 统计收尾（`068d0f6` 对齐提交数统计、补全第 3 周 6 条缺失提交与「文档与口径」记录）；W5-01 自然语言生成 Editor 脚本（`ScriptGenerationPrompt` / `GeneratedScriptResult` / `GeneratedScriptParser`、`LLMResult.FinishReason` 与 `SendChatStreamAsync` 的 `maxTokens`、窗口「生成脚本」按钮与「脚本生成」结果区（类名 / 保存路径 / 五项检查 / 逐行代码预览 / 复制脚本 / 同名提醒）、`finish_reason=length` 与大括号不配平判失败，测试 280 → 339）；W5-01 文档同步（`923c481`：ARCHITECTURE / 练习记录 / README / `AGENTS.md` v0.5）；W5-02 生成脚本保存与目录护栏（`GeneratedScriptWriter` 两道目录护栏 + 覆盖保护、窗口「保存到 Assets/Editor/Generated」与确认框、`SaveGeneratedScript`、`GeneratedScriptParser` 文案更新；同时修正窗口顶部说明折叠 + 外层滚动 + 输出区固定高度与「已到最底部」提示，测试 339 → 361） |
+| 第 5 周（脚本生成，进行中） | 2026-12-29 ~ 12-30 | 4 | W4-06 统计收尾（`068d0f6` 对齐提交数统计、补全第 3 周 6 条缺失提交与「文档与口径」记录）；W5-01 自然语言生成 Editor 脚本（`ScriptGenerationPrompt` / `GeneratedScriptResult` / `GeneratedScriptParser`、`LLMResult.FinishReason` 与 `SendChatStreamAsync` 的 `maxTokens`、窗口「生成脚本」按钮与「脚本生成」结果区（类名 / 保存路径 / 五项检查 / 逐行代码预览 / 复制脚本 / 同名提醒）、`finish_reason=length` 与大括号不配平判失败，测试 280 → 339）；W5-01 文档同步（`923c481`：ARCHITECTURE / 练习记录 / README / `AGENTS.md` v0.5）；W5-02 生成脚本保存与目录护栏（`GeneratedScriptWriter` 两道目录护栏 + 覆盖保护、窗口「保存到 Assets/Editor/Generated」与确认框、`SaveGeneratedScript`、`GeneratedScriptParser` 文案更新；同时修正窗口顶部说明折叠 + 外层滚动 + 输出区固定高度与「已到最底部」提示，测试 339 → 361）；W5-03 工具 Schema 与 `tool_calls` 解析（`EditorToolDefinition` / `EditorToolDefinitions` / `ToolCall`、仓库根 `tools.json`、`LLMClient` 支持 `tools` / `tool_choice` 并解析 `tool_calls`、窗口「工具调用（只选择，不执行）」区与「测试工具选择」按钮，测试 361 → 411） |
 
 ### 4.2 建项与第 1 周（2026-12-17 ~ 12-19）
 
@@ -274,10 +282,11 @@ unity-ai-editor-assistant/
 | `2a4dd26` | 12-30 15:55 | W5-01 | 自然语言生成 Editor 脚本并修正截断：新增 `ScriptGenerationPrompt.cs`（`System` 1,076 字符：角色 / 硬约束：真实 API、恰好一个 `public class` 且类名与文件名一致、写全 using、至少一个 `[MenuItem("Tools/...")]`、禁止 TODO / `NotImplementedException` / `...` 省略 / 占位注释、Editor-only、改场景物体 / 批量重命名 / 写文件前 `EditorUtility.DisplayDialog` 确认并 `Undo.RegisterCompleteObjectUndo`（创建用 `Undo.RegisterCreatedObjectUndo`、销毁用 `Undo.DestroyObjectImmediate`）、不联网不碰密钥 / 输出格式：只输出一个 ```csharp 代码块；`GeneratedFolder = "Assets/Editor/Generated"`、`CodeFence`、`MaxTokens = 4096`、`BuildUserMessage`）；新增 `GeneratedScriptResult.cs`（原始回复 / 代码 / 类名 / 建议保存路径 / 行数 / 字符数 / 五项检查 / 占位符明细 / 失败原因 / `PassesChecks` / `FailedCheckCount`）；新增 `GeneratedScriptParser.cs`（`Parse(reply, truncated = false)`：截断直接失败、代码提取优先 csharp 且含 class 的围栏块并兼容裸代码、类名优先 `public class`、`BuildSavePath` 防路径越界、`HasBalancedBraces` 忽略注释与字符串、`TODO` / `NotImplementedException` / 省略注释 / 占位注释检测，以及检查清单 / 摘要 / 同名提醒 / 请求与解析 / 降级日志 / 输出区摘要 / 复制文案）；`LLMResult` 新增 `FinishReason`（`Success` 与 `WithAttempts` 保留），`LLMClient.SendChatStreamAsync` 新增可选 `maxTokens` 参数（≤ 0 抛 `ArgumentOutOfRangeException`）并回填流式 / 非流式 `finish_reason`；窗口操作栏新增「生成脚本」按钮与 `GenerateScript` / `GenerateScriptAsync` 生成主链路（`finish_reason="length"` 时按截断传 `Parse`，不展示 / 不复制半截脚本），新增「脚本生成（W5-01）」结果区 `DrawGenerateResultArea`（尚无 / 正在生成 / 解析失败 / 成功 + 检查清单 + 复制脚本 / 复制提示；代码预览与输出区代码块改为**逐行等宽绘制**，滚动区高度 `Clamp(140, max(300, 窗高 × 0.55))`，完整显示全部代码）、`CopyGeneratedScript`、`HasExistingGeneratedFile`、`ResetGeneratedScriptState`，新增字段 `_lastGeneratedScript` / `_isGenerating` / `_generatedCodeScroll` / `_lastGenerateStatus` / `_copiedGeneratedScript` / `_copiedGeneratedFlashUntil`，`minSize` 440×640；新增 `ScriptGenerationPromptTests` 12 个 + `GeneratedScriptParserTests` 47 个（累计 339）；`.gitignore` 忽略 `/Assets/Editor/Generated/` 与 `/Assets/Editor/Generated.meta`；记录见 `docs/practice/W5-01-gen-script-notes.md` | `ScriptGenerationPrompt.cs`、`GeneratedScriptResult.cs`、`GeneratedScriptParser.cs`、`LLMResult.cs`、`LLMClient.cs`、`AIAssistantWindow.cs`、`ScriptGenerationPromptTests.cs`、`GeneratedScriptParserTests.cs`、`.gitignore`、`docs/practice/W5-01-gen-script-notes.md` |
 | `923c481` | 12-30 15:59 | W5-01 文档同步 | 同步 W5-01 文档：`docs/ARCHITECTURE.md`（头部 `2a4dd26` / 339 测试、§4 统计截至 `2a4dd26` 共 49 次、新增 §4.8 第 5 周、§6.15 生成流程与截断检测、§7.21 ~ §7.23 三个新脚本、§7.7 测试 339）；新增 `docs/practice/W5-01-gen-script-notes.md`；`README.md`；`AGENTS.md` v0.5（测试 339 + 已知坑 3 条） | `docs/ARCHITECTURE.md`、`docs/practice/W5-01-gen-script-notes.md`、`README.md`、`AGENTS.md` |
 | `e03757f` | 12-30 16:30 | W5-02 | 生成脚本保存与目录护栏：新增 `GeneratedScriptWriter.cs`（`AllowedFolder` / `ConfirmTitle` / `ConfirmCancelButton`；`InspectTarget` 两道目录护栏：只允许 `Assets/Editor/Generated/{合法标识符}.cs`，字符串层拒绝绝对路径 / 盘符 / `:` / 空段 / `.` / `..` / 子目录 / 非法文件名，`Path.GetFullPath` 再校验必须位于允许目录下；`TrySave` 未确认覆盖时拒绝、UTF-8 无 BOM、末尾补换行、自动建目录、失败返回中文原因不抛异常；`BuildFileContent`；确认框 / 保存 / 取消 / 拒绝 / 失败全部文案）；窗口「脚本生成」区新增「保存到 Assets/Editor/Generated」按钮与 `SaveGeneratedScript`（护栏 → `EditorUtility.DisplayDialog` 确认（同名提示覆盖不可撤销、按钮「覆盖保存」）→ 写盘 → `AssetDatabase.Refresh()`，不自动执行脚本）；界面修正：顶部使用说明默认折叠 `_showHeaderHelp` + 一行流程提示、`OnGUI` 整体套外层滚动 `_windowScroll`、输出区固定自适应高度 `Clamp(窗高 × 0.45, 240, 520)` 并在末尾追加 `FormatOutputBottomMarker`（「—— 已到最底部（输出共 N 行 / M 字符）——」）；`GeneratedScriptParser` 文案更新（保存路径 / 同名提醒「保存时会弹覆盖确认」/ 日志与输出区摘要「尚未保存」）；新增 `GeneratedScriptWriterTests` 19 + `AIAssistantWindowTests` 3（累计 361）；记录见 `docs/practice/W5-02-save-guard-notes.md` | `GeneratedScriptWriter.cs`、`GeneratedScriptWriter.cs.meta`、`AIAssistantWindow.cs`、`GeneratedScriptParser.cs`、`GeneratedScriptWriterTests.cs`、`GeneratedScriptWriterTests.cs.meta`、`AIAssistantWindowTests.cs`、`GeneratedScriptParserTests.cs` |
+| `60873b5` | 12-30 16:58 | W5-03 | 工具 Schema 与 `tool_calls` 解析（只选择，不执行）：新增 `EditorToolDefinition.cs`（`ToolParameter` 参数 Schema 子集：`String` / `EnumString` / `NumberArray` 工厂、`EnumValues` / `ItemType` / `MinItems` / `MaxItems`；`EditorToolDefinition` 工具名 / 说明 / 参数列表、重复参数名校验、`FindParameter` / `GetRequiredParameterNames`）；新增 `EditorToolDefinitions.cs`（4 个工具 `create_object(prefabName, name, position)` / `rename_objects(keyword, prefix)` / `set_property(name, property, value)`（`SetPropertyNames` 13 项枚举）/ `add_component(name, component)` 的中文 description 与 Schema、`SystemPrompt`、`NamesText` / `Find`、紧凑 `BuildToolsJson()` 与缩进 `BuildToolsJson(pretty)` / `BuildToolsJsonFileContent()`、`EscapeJsonString`）；新增 `ToolCall.cs`（`Id` / `Name` / `ArgumentsJson` + `FormatInline` / `FormatCallsInline` / `FormatNames` / 选择状态 / 日志 / 输出区摘要 / 请求日志 / 无 tool call / 空指令文案）；仓库根新增 `tools.json`（缩进版 4 工具，5,416 字节 / 4,026 字符，单测逐字符比对防漂移）；`LLMResult` 新增 `ToolCalls` / `HasToolCalls`（`Success` 增加 `toolCalls` 可选参数，`Failure` 为空数组，`WithAttempts` 保留）；`LLMClient.SendChatAsync` 新增可选 `toolsJson`，`BuildRequestBody(..., toolsJson)` 在闭合括号前追加 `"tools":[...],"tool_choice":"auto"`（不传时与旧请求体逐字节一致），`ParseResponse` 解析 `choices[0].message.tool_calls` 经 `MapToolCalls` 映射为 `ToolCall[]`（跳过残缺项），请求 DTO 与响应 DTO 拆分（`ResponseMessage` / `ToolCallDto` / `ToolCallFunctionDto`），请求成功日志追加 `tool_calls=N（…）`；窗口新增「工具调用（W5-03：只选择，不执行）」区 `DrawToolCallArea` + 「测试工具选择」按钮 + `SelectTool` / `SelectToolAsync`（非流式，只展示工具名与参数 JSON，不执行）、`ResetToolCallState` 接入新请求与 `Clear()`，顶部流程提示与折叠说明补 W5-03；新增 `EditorToolDefinitionsTests` 23 + `ToolCallTests` 17 + `LLMClientTests` 10（累计 411）；记录见 `docs/practice/W5-03-tool-schema-notes.md` | `EditorToolDefinition.cs`、`EditorToolDefinitions.cs`、`ToolCall.cs`、`LLMClient.cs`、`LLMResult.cs`、`AIAssistantWindow.cs`、`EditorToolDefinitionsTests.cs`、`ToolCallTests.cs`、`LLMClientTests.cs`、`tools.json`、`docs/practice/W5-03-tool-schema-notes.md` |
 
-> 文档同步提交（`docs/ARCHITECTURE.md`、`docs/practice/W5-02-save-guard-notes.md`、`README.md`、`AGENTS.md`）紧随 `e03757f` 之后；上方统计口径截至 `e03757f`，不含该文档提交。
+> 文档同步提交（`docs/ARCHITECTURE.md`、`docs/practice/W5-03-tool-schema-notes.md`、`README.md`、`AGENTS.md`）紧随 `60873b5` 之后；上方统计口径截至 `60873b5`，不含该文档提交。
 
-**这一阶段要解决什么**：第 5 周起从「读代码 / 评代码」走到「写工具」——用户一句需求就要得到一个**完整、可编译、带菜单入口、改东西先确认并支持撤销**的 Unity Editor 工具脚本。W5-01 只做前半段「生成 → 校验 → 显示 → 复制」，刻意不落盘：模型生成只是候选，先让用户看全、看明白、能复制出来编译，再在 W5-02 加保存确认与目录护栏。三个任务的输出契约完全不同，所以不复用 `SystemPrompt.Default`（三节 Markdown）或 `ReviewPrompt.System`（纯 JSON 数组），而是单独写 `ScriptGenerationPrompt.System`（只输出一个 ```csharp 代码块），并把 `AGENTS.md` 红线 3「不自动执行」写进 Prompt（确认框 + Undo）。解析侧 `GeneratedScriptParser` 与 `ReviewResultParser` 同一思路：模型输出只是候选，程序负责收卷——不管有没有围栏、带多少解释文字都能提出代码，按同一组 Prompt 规则做五项静态检查（using / `using UnityEngine;` / `using UnityEditor;` / `[MenuItem]` / 无占位符），类名与建议保存路径只接受合法 C# 标识符（防路径越界），失败 / 无 `class` / 大括号不配平都返回中文原因并保留原始回复。实现中遇到一个关键问题：默认 `max_tokens=1024` 时较长的工具脚本会在代码中间被截断（`finish_reason = "length"`），但旧代码仍按成功解析并显示，用户看到的是「显示不全、复制出来明显错误」的半截脚本——修正为：`LLMResult` 暴露 `FinishReason`、生成请求单独传 `max_tokens=4096`、截断或大括号不配平直接判失败不展示 / 不复制；同时把代码预览从「整段文字 + 固定估算高度」改为**逐行绘制**（每行高度由 IMGUI 按实际宽度计算），彻底避免窄窗口 / 中文折行时末尾被裁且滚不到。真实接口试跑 3 个需求（`BatchRenameTool` 89 行 / `CreateCommonFoldersTool` 88 行 / `MissingScriptScanner` 113 行）全部检查通过且离线编译 0 error / 0 warning；超长综合需求 `max_tokens=4096` 完整输出 371 行（`finish_reason=stop`），1024 时截断并按失败处理；测试 280 → 339。W5-02 再把「生成结果」变成「可用的工具文件」，同时守住红线 3：新增 `GeneratedScriptWriter` 作为生成流程**唯一写盘点**，`InspectTarget` 做两道目录护栏（字符串层拒绝绝对路径 / 盘符 / `..` / 子目录 / 非法文件名，`Path.GetFullPath` 解析层确认仍在 `Assets/Editor/Generated/` 下，越界路径连确认框都不弹），`TrySave` 在目标已存在且未显式允许覆盖时拒绝（不静默覆盖），UTF-8 无 BOM、末尾补换行、自动建目录；窗口「保存到 Assets/Editor/Generated」按「护栏 → `EditorUtility.DisplayDialog` 确认（同名文件提示覆盖不可撤销、主按钮「覆盖保存」）→ 落盘 → `AssetDatabase.Refresh()`」顺序执行，**不自动执行生成的脚本**，确认框与状态行都写明需从菜单手动运行。实现中按九思反馈修了两处界面问题：顶部约 1,200 字符的使用说明在 440 宽窗口占 500px+，把「脚本生成」区（含保存按钮）挤出可见范围 → 改为默认折叠的 `Foldout` + 一行流程提示，并给 `OnGUI` 整体套外层纵向滚动；底部「输出」区靠 `ExpandHeight` 分剩余高度，被上方内容压到接近 0 → 改用固定自适应高度 `Clamp(窗高 × 0.45, 240, 520)`（内部仍可滚动）并在末尾加「—— 已到最底部（输出共 N 行 / M 字符）——」提示。测试 339 → 361（`GeneratedScriptWriterTests` 19 + `AIAssistantWindowTests` 3）。
+**这一阶段要解决什么**：第 5 周起从「读代码 / 评代码」走到「写工具」——用户一句需求就要得到一个**完整、可编译、带菜单入口、改东西先确认并支持撤销**的 Unity Editor 工具脚本。W5-01 只做前半段「生成 → 校验 → 显示 → 复制」，刻意不落盘：模型生成只是候选，先让用户看全、看明白、能复制出来编译，再在 W5-02 加保存确认与目录护栏。三个任务的输出契约完全不同，所以不复用 `SystemPrompt.Default`（三节 Markdown）或 `ReviewPrompt.System`（纯 JSON 数组），而是单独写 `ScriptGenerationPrompt.System`（只输出一个 ```csharp 代码块），并把 `AGENTS.md` 红线 3「不自动执行」写进 Prompt（确认框 + Undo）。解析侧 `GeneratedScriptParser` 与 `ReviewResultParser` 同一思路：模型输出只是候选，程序负责收卷——不管有没有围栏、带多少解释文字都能提出代码，按同一组 Prompt 规则做五项静态检查（using / `using UnityEngine;` / `using UnityEditor;` / `[MenuItem]` / 无占位符），类名与建议保存路径只接受合法 C# 标识符（防路径越界），失败 / 无 `class` / 大括号不配平都返回中文原因并保留原始回复。实现中遇到一个关键问题：默认 `max_tokens=1024` 时较长的工具脚本会在代码中间被截断（`finish_reason = "length"`），但旧代码仍按成功解析并显示，用户看到的是「显示不全、复制出来明显错误」的半截脚本——修正为：`LLMResult` 暴露 `FinishReason`、生成请求单独传 `max_tokens=4096`、截断或大括号不配平直接判失败不展示 / 不复制；同时把代码预览从「整段文字 + 固定估算高度」改为**逐行绘制**（每行高度由 IMGUI 按实际宽度计算），彻底避免窄窗口 / 中文折行时末尾被裁且滚不到。真实接口试跑 3 个需求（`BatchRenameTool` 89 行 / `CreateCommonFoldersTool` 88 行 / `MissingScriptScanner` 113 行）全部检查通过且离线编译 0 error / 0 warning；超长综合需求 `max_tokens=4096` 完整输出 371 行（`finish_reason=stop`），1024 时截断并按失败处理；测试 280 → 339。W5-02 再把「生成结果」变成「可用的工具文件」，同时守住红线 3：新增 `GeneratedScriptWriter` 作为生成流程**唯一写盘点**，`InspectTarget` 做两道目录护栏（字符串层拒绝绝对路径 / 盘符 / `..` / 子目录 / 非法文件名，`Path.GetFullPath` 解析层确认仍在 `Assets/Editor/Generated/` 下，越界路径连确认框都不弹），`TrySave` 在目标已存在且未显式允许覆盖时拒绝（不静默覆盖），UTF-8 无 BOM、末尾补换行、自动建目录；窗口「保存到 Assets/Editor/Generated」按「护栏 → `EditorUtility.DisplayDialog` 确认（同名文件提示覆盖不可撤销、主按钮「覆盖保存」）→ 落盘 → `AssetDatabase.Refresh()`」顺序执行，**不自动执行生成的脚本**，确认框与状态行都写明需从菜单手动运行。实现中按九思反馈修了两处界面问题：顶部约 1,200 字符的使用说明在 440 宽窗口占 500px+，把「脚本生成」区（含保存按钮）挤出可见范围 → 改为默认折叠的 `Foldout` + 一行流程提示，并给 `OnGUI` 整体套外层纵向滚动；底部「输出」区靠 `ExpandHeight` 分剩余高度，被上方内容压到接近 0 → 改用固定自适应高度 `Clamp(窗高 × 0.45, 240, 520)`（内部仍可滚动）并在末尾加「—— 已到最底部（输出共 N 行 / M 字符）——」提示。测试 339 → 361（`GeneratedScriptWriterTests` 19 + `AIAssistantWindowTests` 3）。W5-03 再往「Agent 循环」迈第一步，但**刻意只做「选择」不做「执行」**：Tool Calling 的本质是模型只返回「调用哪个工具 + 参数」的结构化 JSON，执行权在本地；先用 `EditorToolDefinition` / `EditorToolDefinitions` 把 4 个编辑器工具（`create_object` / `rename_objects` / `set_property` / `add_component`）写成中文 description + JSON Schema（`set_property` 的 `property` 用 13 项枚举约束、`position` 用固定 3 个 number 约束），并导出 `tools.json` 给人评审、用单测逐字符比对钉住代码与文件；`LLMClient` 侧只给非流式 `SendChatAsync` 加可选 `toolsJson`，请求体在闭合括号前拼 `"tools":[...],"tool_choice":"auto"`（不传时与旧请求体逐字节一致，测试锁定），响应解析把 `choices[0].message.tool_calls` 映射为 `ToolCall` 并跳过残缺项——踩点：`JsonUtility` 不支持嵌套原始 JSON 也不支持多态，所以 tools 字段用字符串拼接、响应 DTO 与请求 DTO 拆开（`ResponseMessage` 才有 `tool_calls`，`ChatMessage` 不能加字段）；模型返回的 `arguments` 是「JSON 字符串」，要再解析一次才是参数对象（留给 W5-04）；Tool Calling 响应 `content` 为空、`finish_reason = "tool_calls"`，成功判定不能依赖 `content` 非空。窗口「工具调用（只选择，不执行）」区把「模型选得对不对」做成可见验收：输入「把 Cube 改名」点「测试工具选择」显示 `1. rename_objects` 与参数 JSON，场景不变；真实接口两轮 5 条指令（含 5 个工具各至少一次）均 5/5 返回预期 tool call。测试 361 → 411（`EditorToolDefinitionsTests` 23 + `ToolCallTests` 17 + `LLMClientTests` 10）。
 
 ---
 
@@ -319,6 +328,10 @@ unity-ai-editor-assistant/
 │                                  生成结果模型 / 代码与类名提取 / 五项检查 / 截断与括号配平判定   │
 │                                  GeneratedScriptWriter.cs                                      │
 │                                  生成脚本落盘：目录护栏 / 覆盖保护 / 确认与保存文案（唯一写盘点） │
+│                                  EditorToolDefinition.cs + EditorToolDefinitions.cs            │
+│                                  W5-03 工具参数 Schema / 4 个工具定义 / SystemPrompt / tools JSON │
+│                                  ToolCall.cs                                                   │
+│                                  W5-03 模型返回的工具调用模型（Id / Name / ArgumentsJson）与文案 │
 └───────────────┬───────────────────────────────────────────────────────────────────────────────┘
                 │ HTTPS POST {baseUrl}/chat/completions（Bearer 放请求头，不写日志）
                 ▼
@@ -336,15 +349,15 @@ unity-ai-editor-assistant/
 | UI → Core | ✅ | 窗口只调用 Core 的公开 API；不直接拼 JSON 或发请求 |
 | Core → UI | ❌ | Core 不引用任何 EditorWindow，便于单测 |
 | Tests → Core | ✅ | 测试可访问 `internal` 静态方法（同程序集） |
-| Core → UnityEditor | `LLMConfig` 用 `EditorPrefs`；`ContextPacker` 用 `Selection` / `AssetDatabase`；`ScriptReviewInput` 经 `ContextPacker.TryReadSelectedScriptText` 读选中脚本；`ReviewIssueLocator` 用 `AssetDatabase.LoadAssetAtPath` / `OpenAsset` 定位脚本；`LLMClient` / `SseDownloadHandler` 用 `UnityWebRequest`；`ReviewReportBuilder` / `ReviewReportWriter` 只用 `System.*`（不碰 Unity API）；`ScriptGenerationPrompt` / `GeneratedScriptResult` / `GeneratedScriptParser` / `GeneratedScriptWriter` 只用 `System.*`（不碰 Unity API；`AssetDatabase.Refresh` 由窗口在保存成功后调用） | 整个程序集本就是 Editor-only，无需再拆 |
+| Core → UnityEditor | `LLMConfig` 用 `EditorPrefs`；`ContextPacker` 用 `Selection` / `AssetDatabase`；`ScriptReviewInput` 经 `ContextPacker.TryReadSelectedScriptText` 读选中脚本；`ReviewIssueLocator` 用 `AssetDatabase.LoadAssetAtPath` / `OpenAsset` 定位脚本；`LLMClient` / `SseDownloadHandler` 用 `UnityWebRequest`；`ReviewReportBuilder` / `ReviewReportWriter` 只用 `System.*`（不碰 Unity API）；`ScriptGenerationPrompt` / `GeneratedScriptResult` / `GeneratedScriptParser` / `GeneratedScriptWriter` 只用 `System.*`（不碰 Unity API；`AssetDatabase.Refresh` 由窗口在保存成功后调用）；`EditorToolDefinition` / `EditorToolDefinitions` / `ToolCall` 只用 `System.*`（W5-03 只定义 Schema 与解析结果，不执行任何场景操作） | 整个程序集本就是 Editor-only，无需再拆 |
 
 ### 5.2 模块职责速查
 
 | 模块 | 对外职责 | 不负责 |
 |---|---|---|
 | `LLMConfig` | 决定「用哪个 Key、哪个地址、哪个模型」；读写本地配置；校验 `baseUrl`；掩码 | 不发请求、不管重试、不碰 UI |
-| `LLMClient` | 发请求（普通 / 流式 SSE）、超时、重试、取消、解析成功/失败响应、生成中文提示、打日志 | 不读写配置文件、不碰 EditorWindow、不保存历史 |
-| `LLMResult` | 承载一次调用的结果（成功内容 / token / `FinishReason` / 错误类别 / 尝试次数） | 不做 I/O、不管状态机 |
+| `LLMClient` | 发请求（普通 / 流式 SSE；非流式可带可选 `toolsJson` 追加 `tools` + `tool_choice:"auto"`）、超时、重试、取消、解析成功/失败响应（含 `tool_calls`）、生成中文提示、打日志 | 不读写配置文件、不碰 EditorWindow、不保存历史、不执行工具 |
+| `LLMResult` | 承载一次调用的结果（成功内容 / token / `FinishReason` / `ToolCalls`（W5-03）/ 错误类别 / 尝试次数） | 不做 I/O、不管状态机、不执行工具 |
 | `SseParser` | 把任意切分的 SSE 字节流解析成 `Delta` / `Done` 事件，并收集 `usage` / `finish_reason` / 错误 | 不碰网络、不碰 UnityAPI 之外的线程或界面，不发回调 |
 | `SseDownloadHandler` | `DownloadHandlerScript` 子类：`ReceiveData` 收字节 → 喂 `SseParser` → 事件入队（加锁）；保留前 4KB 原始文本供错误提取 | 不解析业务语义、不调用 UI |
 | `SystemPrompt` | 定义 `Default`（角色 / 范围 / 硬约束 / 固定三节输出格式）、三节标题常量与 `FindMissingSections` 结构校验 | 不拼请求体、不调用 UI、不做网络请求 |
@@ -361,7 +374,10 @@ unity-ai-editor-assistant/
 | `GeneratedScriptResult` | 生成结果模型（W5-01）：原始回复 / 规范化代码 / 类名 / 建议保存路径 / 行数与字符数 / 五项检查 / 占位符明细 / 失败原因 / `PassesChecks` / `FailedCheckCount` | 不做解析、不写文件、不碰 UI |
 | `GeneratedScriptParser` | 生成回复解析（W5-01）：`Parse(reply, truncated)` 提取代码（优先 csharp 且含 class 的围栏块，兼容裸代码）、识别类名、`BuildSavePath` 防路径越界、五项检查（using / UnityEngine / UnityEditor / MenuItem / 无占位符）、截断与大括号配平判失败；检查清单 / 摘要 / 同名提醒 / 日志 / 输出区摘要 / 复制文案（纯函数） | 不写文件、不编译、不碰 UI、不调模型；不依赖 Unity API |
 | `GeneratedScriptWriter` | 生成脚本落盘（W5-02）：`InspectTarget` 两道目录护栏（只允许 `Assets/Editor/Generated/{合法标识符}.cs`，字符串层 + `Path.GetFullPath` 前缀校验）、`TrySave` 覆盖保护 / UTF-8 无 BOM / 末尾补换行 / 自动建目录、`BuildFileContent`、确认框 / 保存 / 取消 / 拒绝 / 失败文案（纯函数） | 不弹确认框（窗口调 `EditorUtility.DisplayDialog`）、不刷新不编译不执行脚本、不碰 UI、不依赖 Unity API |
-| `AIAssistantWindow` | 交互：输入、System Prompt 开关、附上选中脚本开关与状态提示、审查输入区（W4-01：摘要 / 折叠预览 / 未选中提示）、「审查选中脚本」入口（W4-02：发起审查请求 + 解析 + 降级提示）、审查结果区（W4-03：可点击问题卡片 + 定位 / 复制 + 状态提示；W4-05：导出报告 / 复制报告 / 复制问题清单）、「生成脚本」入口与「脚本生成」结果区（W5-01：类名 / 建议保存路径 / 五项检查 / 逐行代码预览 / 复制脚本 / 同名提醒；W5-02：「保存到 Assets/Editor/Generated」确认后落盘 + 刷新编译）、主按钮状态机（发送 / 停止 / 正在停止…）、取消、输出区（文本 / 代码块等宽渲染 + 一键复制 + 底部「已到最底部」提示）、窗口整体外层滚动与顶部说明折叠、生命周期（关窗取消、取消选中事件与 update 订阅） | 不解析 JSON、不拼请求体、不直接读脚本文件（委托 `ContextPacker` / `ScriptReviewInput`）、不手写围栏解析（委托 `CodeBlockParser`）、不手写审查解析（委托 `ReviewResultParser`）、不直接调 `OpenAsset`（委托 `ReviewIssueLocator`）、不拼报告 Markdown / 不直接 `File.WriteAllText`（委托 `ReviewReportBuilder` / `ReviewReportWriter`）、不手写生成解析（委托 `GeneratedScriptParser`）、生成脚本的落盘只经 `GeneratedScriptWriter`（窗口只做护栏调用 → 确认框 → 刷新） |
+| `EditorToolDefinition` | 工具 Schema 基础类型（W5-03）：`ToolParameter`（参数名 / 类型 / 说明 / 是否必填 / 枚举 / 数组约束 + `String` / `EnumString` / `NumberArray` 工厂）与 `EditorToolDefinition`（工具名 / 说明 / 参数列表、重复参数名校验、`FindParameter` / `GetRequiredParameterNames`） | 不定义具体工具、不生成 JSON、不执行、不碰 UI |
+| `EditorToolDefinitions` | 4 个编辑器工具定义（W5-03）：`create_object` / `rename_objects` / `set_property` / `add_component` 的中文说明与参数 Schema、`SetPropertyNames` 13 项枚举、`SystemPrompt`、`NamesText` / `Find`、`BuildToolsJson()` / `BuildToolsJson(pretty)` / `BuildToolsJsonFileContent()`、`EscapeJsonString` | 不执行工具、不发请求、不解析回复、不碰 UI；只定义 Schema |
+| `ToolCall` | 模型返回的一次工具调用（W5-03）：`Id` / `Name` / `ArgumentsJson`（参数 JSON 字符串，未解析）+ `FormatInline` / `FormatCallsInline` / `FormatNames` / 选择状态 / 日志 / 输出区摘要 / 请求日志 / 无 tool call / 空指令文案（纯函数） | 不解析参数 JSON、不执行工具、不碰 UI |
+| `AIAssistantWindow` | 交互：输入、System Prompt 开关、附上选中脚本开关与状态提示、审查输入区（W4-01：摘要 / 折叠预览 / 未选中提示）、「审查选中脚本」入口（W4-02：发起审查请求 + 解析 + 降级提示）、审查结果区（W4-03：可点击问题卡片 + 定位 / 复制 + 状态提示；W4-05：导出报告 / 复制报告 / 复制问题清单）、「生成脚本」入口与「脚本生成」结果区（W5-01：类名 / 建议保存路径 / 五项检查 / 逐行代码预览 / 复制脚本 / 同名提醒；W5-02：「保存到 Assets/Editor/Generated」确认后落盘 + 刷新编译）、工具调用区（W5-03：「测试工具选择」→ 非流式请求 → 只展示模型返回的工具名与参数 JSON，不执行）、主按钮状态机（发送 / 停止 / 正在停止…）、取消、输出区（文本 / 代码块等宽渲染 + 一键复制 + 底部「已到最底部」提示）、窗口整体外层滚动与顶部说明折叠、生命周期（关窗取消、取消选中事件与 update 订阅） | 不解析 JSON、不拼请求体、不直接读脚本文件（委托 `ContextPacker` / `ScriptReviewInput`）、不手写围栏解析（委托 `CodeBlockParser`）、不手写审查解析（委托 `ReviewResultParser`）、不直接调 `OpenAsset`（委托 `ReviewIssueLocator`）、不拼报告 Markdown / 不直接 `File.WriteAllText`（委托 `ReviewReportBuilder` / `ReviewReportWriter`）、不手写生成解析（委托 `GeneratedScriptParser`）、生成脚本的落盘只经 `GeneratedScriptWriter`（窗口只做护栏调用 → 确认框 → 刷新）、不执行工具调用（W5-03 只展示，执行器在 W5-04） |
 | `AIAssistantSettingsWindow` | 交互：展示配置状态与来源、输入 Key、保存/删除/迁移/改路径 | 不直接读写文件（全部委托 `LLMConfig`） |
 | 测试 | 锁定请求体格式、解析、错误分类、提示文案、Key 优先级与磁盘行为 | 不发真实网络请求 |
 
@@ -1232,15 +1248,67 @@ CopyIssue(index, issue)
 
 ---
 
+### 6.17 工具 Schema 与 `tool_calls` 选择（W5-03）
+
+**目标**：把「4 个编辑器工具能做什么」用 JSON Schema 告诉模型，让模型对中文指令返回「调用哪个工具 + 参数」的结构化 `tool_calls`；**本步只展示、不执行**（执行器与两轮回调在 W5-04）。
+
+**流程**：
+
+```
+窗口「工具调用（W5-03：只选择，不执行）」区「测试工具选择」（112×22，_isSending 时禁用）
+  └─ SelectTool() → SelectToolAsync()
+       ├─ instruction = _inputText.Trim()
+       │     为空 → _lastToolCallStatus = FormatEmptyInstructionStatus()；Debug.LogWarning(FormatEmptyInstructionLog())；返回（不发请求）
+       ├─ ResetToolCallState()                                   // 清上次结果与状态
+       ├─ LLMConfig.Load() 无效 → 状态行「工具选择失败：…」+ 输出区 [配置错误]；返回
+       ├─ toolsJson = EditorToolDefinitions.BuildToolsJson()     // 紧凑单行，4 个 function
+       ├─ 置 _isSending / _isSelectingTool / 新 CTS；Debug.Log(FormatSelectionRequestLog)
+       ├─ 输出区写 > [工具选择] 指令 + [工具] 附带 4 个工具定义（…）；不执行任何场景操作。
+       ├─ LLMClient.SendChatAsync(instruction, token, EditorToolDefinitions.SystemPrompt, toolsJson)
+       │     └─ BuildRequestBody 追加 "tools":[...],"tool_choice":"auto"；ParseResponse 解析 tool_calls → LLMResult.ToolCalls
+       ├─ 成功且 ToolCalls.Count > 0：
+       │     _lastToolCalls = result.ToolCalls；状态行 FormatSelectionStatus；Debug.Log(FormatSelectionLog)；输出区追加 FormatSelectionOutputNotice
+       ├─ 成功但没有 tool call：
+       │     状态行 / Warning / 输出区 FormatNoToolCall*(finish_reason)；模型原始回复（若有）追加到输出区
+       ├─ 取消 / 失败 / 未预期异常：与普通发送同路径（保留已输出内容、按钮恢复「发送」）
+       └─ finally 复位 _isSending / _isSelectingTool，释放 CTS，Repaint()
+```
+
+**工具集与 Schema**（`EditorToolDefinitions.All`，顺序即 `tools` 数组顺序）：
+
+| 工具 | 参数（全部必填） | 约束 |
+|---|---|---|
+| `create_object` | `prefabName`(string) / `name`(string) / `position`(array) | `position`：`items.type = number`、`minItems = maxItems = 3` |
+| `rename_objects` | `keyword`(string) / `prefix`(string) | `keyword` 为区分大小写的包含匹配；未给前缀时模型填 `Renamed_` |
+| `set_property` | `name`(string) / `property`(string, enum) / `value`(string) | `property` 枚举 13 项：`active` / `static` / `tag` / `layer` / `position.x~z` / `rotation.x~z` / `localScale.x~z`；`value` 一律字符串 |
+| `add_component` | `name`(string) / `component`(string) | 组件类名不含命名空间；已存在不重复添加 |
+
+**请求体与响应**（详见 §8.2）：
+
+- 传入 `toolsJson` 时请求体在 `max_tokens` 之后追加 `"tools":[...],"tool_choice":"auto"`；`toolsJson` 为 null / 空白时与旧请求体逐字节一致（测试锁定）。
+- 响应 `choices[0].message.tool_calls[i] = { id, type, function: { name, arguments } }`（`arguments` 是 **JSON 字符串**）；`content` 通常为空、`finish_reason = "tool_calls"`；`MapToolCalls` 跳过 null / 缺 `function` / 空工具名的残缺项。
+
+**验收日志**（Console / 输出区）：
+
+- 请求前：`[工具选择] 请求：附带 4 个工具定义（tools JSON N 字符），指令：把 Cube 改名`
+- 有 tool call：`[工具选择] 模型返回 1 个 tool call：rename_objects({"keyword":"Cube","prefix":"Renamed_"})`；窗口状态行 `模型选择了 1 个工具调用（W5-03 仅展示，不执行）：…`
+- 无 tool call：`[工具选择] 模型没有返回 tool call（finish_reason=stop）。`（Warning）；输出区 `[工具选择] 模型没有返回 tool call（finish_reason=stop），以下为模型原始回复：`
+- 空指令：`[AI 助手] 工具选择：输入框为空，未发起请求。`（Warning）
+- 请求成功日志（`LLMClient`）追加 `，tool_calls=1（rename_objects）`
+
+**边界**：不执行任何工具 / 场景操作；不校验模型填的参数是否合法（只展示）；不处理多工具并行执行；流式不支持 `tool_calls` 增量（本步工具选择轮走非流式）；工具定义由 `EditorToolDefinitionsTests` 23 个 + `ToolCallTests` 17 个 + `LLMClientTests` 新增 10 个覆盖（记录见 `docs/practice/W5-03-tool-schema-notes.md`）。
+
+---
+
 ## 7. 脚本说明
 
 ### 7.1 索引
 
 | 脚本 | 层 | 命名空间 | 行数 | 职责 | 测试数 |
 |---|---|---|---|---|---|
-| `Assets/Editor/Core/LLMClient.cs` | Core | `UnityAiAssistant.Editor.Core` | 826 | LLM 请求（普通 / 流式 SSE）、超时、重试、取消、system 消息、可选 `maxTokens`、`finish_reason` 回填、响应解析与错误文案 | 11 + 16（间接） |
+| `Assets/Editor/Core/LLMClient.cs` | Core | `UnityAiAssistant.Editor.Core` | 910 | LLM 请求（普通 / 流式 SSE）、超时、重试、取消、system 消息、可选 `maxTokens`、`finish_reason` 回填、可选 `toolsJson`（W5-03：追加 `tools` + `tool_choice:"auto"`）、响应解析（含 `tool_calls`）与错误文案 | 21 + 16（间接） |
 | `Assets/Editor/Core/LLMConfig.cs` | Core | `UnityAiAssistant.Editor.Core` | 369 | 配置读取/保存/校验、Key 优先级、掩码、路径 | 3 + 14 |
-| `Assets/Editor/Core/LLMResult.cs` | Core | `UnityAiAssistant.Editor.Core` | 121 | 调用结果不可变对象、错误枚举、重试判定、`FinishReason`（W5-01） | 覆盖于上述测试 |
+| `Assets/Editor/Core/LLMResult.cs` | Core | `UnityAiAssistant.Editor.Core` | 143 | 调用结果不可变对象、错误枚举、重试判定、`FinishReason`（W5-01）、`ToolCalls` / `HasToolCalls`（W5-03） | 覆盖于上述测试 |
 | `Assets/Editor/Core/SseParser.cs` | Core | `UnityAiAssistant.Editor.Core` | 323 | SSE 增量解析（字节缓冲、Delta/Done 事件、usage、错误块） | 12 |
 | `Assets/Editor/Core/SseDownloadHandler.cs` | Core | `UnityAiAssistant.Editor.Core` | 143 | `DownloadHandlerScript`：收字节 → 喂解析器 → 事件入队；保留前 4KB 原文 | 间接（经 `SseParserTests` / `LLMClient`） |
 | `Assets/Editor/Core/SystemPrompt.cs` | Core | `UnityAiAssistant.Editor.Core` | 95 | System Prompt 常量（角色 / 范围 / 约束 / 固定三节输出）、标题常量、结构校验 | 6 |
@@ -1256,10 +1324,13 @@ CopyIssue(index, issue)
 | `Assets/Editor/Core/GeneratedScriptResult.cs` | Core | `UnityAiAssistant.Editor.Core` | 166 | W5-01：生成结果模型——代码 / 类名 / 建议保存路径 / 行数与字符数 / 五项检查 / 占位符明细 / `PassesChecks` / `FailedCheckCount` | 覆盖于 `GeneratedScriptParserTests` |
 | `Assets/Editor/Core/GeneratedScriptParser.cs` | Core | `UnityAiAssistant.Editor.Core` | 657 | W5-01：生成回复解析——代码提取、类名与 `BuildSavePath`、五项检查、截断与 `HasBalancedBraces` 判失败、检查清单 / 摘要 / 同名提醒 / 日志 / 复制文案（W5-02 同步「尚未保存 / 保存时会弹覆盖确认」口径） | 47（`GeneratedScriptParserTests`） |
 | `Assets/Editor/Core/GeneratedScriptWriter.cs` | Core | `UnityAiAssistant.Editor.Core` | 327 | W5-02：生成脚本落盘——`InspectTarget` 两道目录护栏、`TrySave` 覆盖保护 / UTF-8 无 BOM / 末尾补换行 / 自动建目录、`BuildFileContent`、确认框 / 保存 / 取消 / 拒绝 / 失败文案 | 19（`GeneratedScriptWriterTests`） |
+| `Assets/Editor/Core/EditorToolDefinition.cs` | Core | `UnityAiAssistant.Editor.Core` | 191 | W5-03：`ToolParameter` 参数 Schema（`String` / `EnumString` / `NumberArray` 工厂、枚举与数组约束）与 `EditorToolDefinition`（工具名 / 说明 / 参数列表、重复参数名校验、`FindParameter` / `GetRequiredParameterNames`） | 覆盖于 `EditorToolDefinitionsTests` |
+| `Assets/Editor/Core/EditorToolDefinitions.cs` | Core | `UnityAiAssistant.Editor.Core` | 401 | W5-03：4 个编辑器工具定义（`create_object` / `rename_objects` / `set_property` / `add_component`）、`SetPropertyNames` 13 项枚举、`SystemPrompt`、`NamesText` / `Find`、`BuildToolsJson()` / `BuildToolsJson(pretty)` / `BuildToolsJsonFileContent()`、`EscapeJsonString` | 23（`EditorToolDefinitionsTests`） |
+| `Assets/Editor/Core/ToolCall.cs` | Core | `UnityAiAssistant.Editor.Core` | 164 | W5-03：工具调用模型（`Id` / `Name` / `ArgumentsJson`）+ 内联 / 列表 / 名称文案、选择状态 / 日志 / 输出区摘要 / 请求日志 / 无 tool call / 空指令文案 | 17（`ToolCallTests`） |
 | `Assets/Editor/Core/CodeBlockParser.cs` | Core | `UnityAiAssistant.Editor.Core` | 260 | 按 ` ``` ` 围栏切分文本 / 代码块、流式未闭合块、语言显示名、标题与统计文案（纯逻辑） | 18 |
-| `Assets/Editor/UI/AIAssistantWindow.cs` | UI | `UnityAiAssistant.Editor.UI` | 2073 | 聊天窗口：输入、System Prompt / 附上选中脚本开关与状态提示、审查输入区与「审查选中脚本」入口（W4-02 发起审查请求 + 解析 + 降级提示）、审查结果区（W4-03 可点击问题卡片 + 定位 / 复制；W4-05 导出报告 / 复制报告 / 复制问题清单）、「生成脚本」入口与脚本生成结果区（W5-01 类名 / 建议保存路径 / 五项检查 / 逐行代码预览 / 复制脚本 / 同名提醒；W5-02 保存确认 + 刷新编译）、发送/停止主按钮、流式输出区（代码块等宽逐行渲染 + 一键复制 + 底部提示）、窗口外层滚动与顶部说明折叠 | 24（纯逻辑） |
+| `Assets/Editor/UI/AIAssistantWindow.cs` | UI | `UnityAiAssistant.Editor.UI` | 2299 | 聊天窗口：输入、System Prompt / 附上选中脚本开关与状态提示、审查输入区与「审查选中脚本」入口（W4-02 发起审查请求 + 解析 + 降级提示）、审查结果区（W4-03 可点击问题卡片 + 定位 / 复制；W4-05 导出报告 / 复制报告 / 复制问题清单）、「生成脚本」入口与脚本生成结果区（W5-01 类名 / 建议保存路径 / 五项检查 / 逐行代码预览 / 复制脚本 / 同名提醒；W5-02 保存确认 + 刷新编译）、工具调用区（W5-03：「测试工具选择」只展示模型返回的工具名与参数 JSON，不执行）、发送/停止主按钮、流式输出区（代码块等宽逐行渲染 + 一键复制 + 底部提示）、窗口外层滚动与顶部说明折叠 | 24（纯逻辑） |
 | `Assets/Editor/UI/AIAssistantSettingsWindow.cs` | UI | `UnityAiAssistant.Editor.UI` | 368 | 设置窗口：Key 状态与来源、临时 Key、保存/删除/迁移/路径 | — |
-| `Assets/Tests/Editor/LLMClientTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 122 | 请求体拼装（含 `stream:true`、system 消息）、响应解析、错误体提取 | 11 |
+| `Assets/Tests/Editor/LLMClientTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 309 | 请求体拼装（含 `stream:true`、system 消息、W5-03 `tools` + `tool_choice`）、响应解析（含 `tool_calls` 单 / 多 / 残缺）、错误体提取 | 21 |
 | `Assets/Tests/Editor/LLMConfigTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 73 | 本地配置文件读取与校验 | 3 |
 | `Assets/Tests/Editor/LLMErrorHandlingTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 181 | 状态码映射、中文提示、网络错误翻译、重试判定、构造参数 | 16 |
 | `Assets/Tests/Editor/LLMConfigSecurityTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 266 | Key 优先级、保存/删除、掩码、`baseUrl` 协议、路径偏好 | 14 |
@@ -1277,7 +1348,10 @@ CopyIssue(index, issue)
 | `Assets/Tests/Editor/ScriptGenerationPromptTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 134 | 生成 Prompt 角色 / 单文件单类 / using / `[MenuItem]` / 无占位符 / 确认框与 Undo / 真实 API 与不联网 / 只输出一个 csharp 代码块、`GeneratedFolder` / `CodeFence` / `MaxTokens`、`BuildUserMessage` | 12 |
 | `Assets/Tests/Editor/GeneratedScriptParserTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 660 | 代码提取（围栏 / 别名 / 裸代码 / 多块）、类名（修饰符 / 泛型 / 非 public）、`BuildSavePath`、五项检查与占位符明细、各类失败原因、截断与大括号配平、全部文案（W5-02 同步「尚未保存 / 保存时会弹覆盖确认」） | 47 |
 | `Assets/Tests/Editor/GeneratedScriptWriterTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 458 | W5-02：`InspectTarget` 合法与越界路径（绝对 / 盘符 / `..` / 子目录 / 非法文件名 / 前缀混淆 / 反斜杠归一）、`TrySave` 新建落盘 + 无 BOM + 末尾换行 + 自动建目录 / 覆盖保护 / 覆盖替换 / 失败分支、`BuildFileContent`、确认框 / 按钮 / 保存 / 取消 / 拒绝 / 失败文案 | 19 |
+| `Assets/Tests/Editor/EditorToolDefinitionsTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 316 | W5-03：4 个工具顺序与 snake_case 名、`Find` / `NamesText` / `SystemPrompt`、每个工具的参数名 / 必填 / 类型、`position` 数组约束、`set_property` 13 项枚举、description 清晰度、紧凑 JSON 单行 4 个 function 与 `required` / 枚举值、缩进版格式、文件内容末尾单换行、`EscapeJsonString`、`tools.json` 与定义逐字符比对、构造与工厂参数校验 | 23 |
+| `Assets/Tests/Editor/ToolCallTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 175 | W5-03：构造 null 归一、`FormatInline` / `FormatCallsInline` / `FormatNames`、空列表与空项占位、选择状态 / 日志 / 输出区摘要 / 请求日志、无 tool call 文案（含空 `finish_reason`）、空指令文案 | 17 |
 | `Assets/Scripts/Test/BadExample.cs` | 测试素材 | `UnityAiAssistant.Test` | 26 | W4-01/W4-04 代码审查评测用埋雷脚本（4 雷：`public float moveSpeed` L8、`_target` 未判空 L14、每帧 `new List` L16、每帧 `GetComponent` L19；W4-04 已去掉答案注释；运行时程序集，不进入 Editor 测试） | — |
+| `tools.json`（仓库根） | 数据文件 | — | 114 | W5-03：4 个工具 Schema 的缩进版导出（由 `EditorToolDefinitions.BuildToolsJsonFileContent()` 生成，5,416 字节 / 4,026 字符；`EditorToolDefinitionsTests` 逐字符比对防漂移） | 覆盖于 `EditorToolDefinitionsTests` |
 | `docs/practice/w1-05-ask.ps1` / `.sh` | 练习脚本 | — | — | W1-05 手动 curl 测试（不参与 Unity 编译） | — |
 | `docs/practice/W1-04-review-sample.cs` | 练习素材 | — | — | W1-04 审查练习用坏代码（不参与编译） | — |
 
@@ -1305,7 +1379,7 @@ CopyIssue(index, issue)
 
 | 方法 | 可见性 | 说明 |
 |---|---|---|
-| `SendChatAsync(string prompt, CancellationToken, string systemPrompt = null)` | public async | 主入口（非流式）：参数/配置/预取消检查 → 拼请求体（可带 system）→ 打日志 → 重试循环 → 返回带 `Attempts` 的 `LLMResult` |
+| `SendChatAsync(string prompt, CancellationToken, string systemPrompt = null, string toolsJson = null)` | public async | 主入口（非流式）：参数/配置/预取消检查 → 拼请求体（可带 system；W5-03 可带 `toolsJson`）→ 打日志 → 重试循环 → 返回带 `Attempts` 的 `LLMResult`（含 `ToolCalls`） |
 | `SendChatStreamAsync(string prompt, Action<string> onDelta, CancellationToken, string systemPrompt = null, int maxTokens = DefaultMaxTokens)` | public async | W3-01 流式主入口：`stream:true` 请求体（W3-03 可带 system；W5-01 可传 `maxTokens`，≤ 0 抛 `ArgumentOutOfRangeException`）；包装 `onDelta` 记录 `anyDeltaDelivered`；重试循环（**已输出过内容后不再重试**）；返回最终 `LLMResult`（`Content` 为完整文本，`FinishReason` 回填自 SSE `finish_reason`）；请求日志标注 `max_tokens=…`，成功日志标注 `finish_reason=…` |
 | `SendStreamOnceAsync(url, json, onDelta, token)` | private async | 单次流式请求：`SseDownloadHandler` + `timeout = 0`；逐帧 `DispatchStreamEvents` → 检测新字节 → 取消 / 空闲超时 → `Abort()` / `await Task.Yield()`；取消时 `Abort()` 后打取消日志；最后 `HandleStreamResponse` |
 | `DispatchStreamEvents(handler, onDelta, content, ref deltaCount)` | private static | 取出队列事件；把同帧多个 `Delta` 合并成一次 `onDelta`，同时累加 `content` 与 `deltaCount` |
@@ -1318,17 +1392,20 @@ CopyIssue(index, issue)
 | `ContainsTimeoutKeyword(string)` | private static | 判断小写文本是否含 `timeout` / `timed out` / `time out`（分类与文案共用） |
 | `ClassifyNetworkError(string)` | internal static | 含超时关键字 → `Timeout`，否则 `NetworkError` |
 | `BuildNetworkErrorMessage(string, int)` | internal static | 按关键字翻译中文提示，末尾保留 `（原始错误：...）` |
-| `BuildRequestBody(model, prompt, maxTokens)` / `(model, prompt, maxTokens, stream)` / `(model, prompt, maxTokens, stream, systemPrompt)` | internal static | `JsonUtility.ToJson` 生成 `model` / `messages` / `stream`（默认 false）/ `max_tokens`；W3-03：`systemPrompt` 非空白时 `messages = [system, user]`，空白时只发 user（与旧请求体一致） |
+| `BuildRequestBody(model, prompt, maxTokens)` / `(model, prompt, maxTokens, stream)` / `(model, prompt, maxTokens, stream, systemPrompt)` / `(model, prompt, maxTokens, stream, systemPrompt, toolsJson)` | internal static | `JsonUtility.ToJson` 生成 `model` / `messages` / `stream`（默认 false）/ `max_tokens`；W3-03：`systemPrompt` 非空白时 `messages = [system, user]`，空白时只发 user（与旧请求体一致）；W5-03：`toolsJson` 非空白时在闭合括号前拼 `,"tools":<toolsJson>,"tool_choice":"auto"}`，空白时与旧版逐字节一致 |
 | `DescribeSystemPrompt(string)` | private static | 请求日志里标注「已使用 System Prompt N 字符 / 未使用 System Prompt」 |
 | `BuildRequest(url, apiKey, requestJson, downloadHandler = null)` | private static | POST + 原始字节上传 + 下载处理器（默认 `DownloadHandlerBuffer`，流式传 `SseDownloadHandler`）+ `Content-Type` + `Authorization: Bearer` + `redirectLimit = 0` |
-| `ParseResponse(string)` | internal static | 空体/非法 JSON/缺 `choices[0].message` → `ParseError`；否则取 content 与 usage |
+| `ParseResponse(string)` | internal static | 空体/非法 JSON/缺 `choices[0].message` → `ParseError`；否则取 content、usage、`finish_reason` 与 `tool_calls`（W5-03 经 `MapToolCalls` 映射为 `ToolCall[]`，跳过残缺项） |
+| `MapToolCalls(ToolCallDto[])` | private static | W5-03：把响应 `tool_calls` 映射为 `ToolCall[]`；null / 空返回空数组；跳过 null / 缺 `function` / 空工具名的项 |
 | `TryExtractErrorMessage(string)` | internal static | 解析 `{"error":{"message":"..."}}`；非 JSON 返回 null |
 
 **内部 DTO**（`[Serializable] private sealed class`，字段名必须与接口 JSON 一致，故不用 `_camelCase`）：
 
-- `ChatMessage { role, content }`
-- `ChatRequestBody { model, messages[], stream, max_tokens }`
-- `ChatResponse { choices[], usage }` → `Choice { message }`
+- `ChatMessage { role, content }`（**只用于请求**，保持与旧版 JSON 逐字节一致，不要加字段）
+- `ResponseMessage { role, content, tool_calls }`（W5-03：**只用于响应**，与请求 DTO 分开，避免请求体多出 `tool_calls: null`）
+- `ToolCallDto { id, type, function }` → `ToolCallFunctionDto { name, arguments }`（W5-03：`arguments` 是 JSON 字符串）
+- `ChatRequestBody { model, messages[], stream, max_tokens }`（`tools` / `tool_choice` 由 `BuildRequestBody` 字符串拼接，不放进 DTO）
+- `ChatResponse { choices[], usage }` → `Choice { message(ResponseMessage), finish_reason }`
 - `Usage { prompt_tokens, completion_tokens, total_tokens }`
 - `ErrorResponse { error }` → `ErrorDetail { message, type, code }`
 
@@ -1343,6 +1420,7 @@ CopyIssue(index, issue)
 - `SendWebRequest()` 后不要用阻塞式 `while (!isDone)`，必须 `await Task.Yield()` 让出主线程。
 - system 消息（W3-03）：只允许 0 或 1 条且必须在 user 之前；`systemPrompt` 为 null / 空白时必须与旧请求体完全一致（测试锁定），改 `BuildRequestBody` 字段顺序时同步 `LLMClientTests` 的精确 JSON 断言。
 - `max_tokens` 与 `finish_reason`（W5-01）：默认 `DefaultMaxTokens = 1024` 不变（问答 / 审查仍走默认）；只有生成脚本请求传 `ScriptGenerationPrompt.MaxTokens = 4096`。流式与非流式的 `LLMResult.Success` 都必须回填 `finish_reason`（流式取 `SseParser` 收集的最后一个 `finish_reason`，非流式取 `choices[0].finish_reason`）；`WithAttempts` 复制时要保留 `FinishReason`；窗口据 `finish_reason == "length"` 判定截断。
+- `tools` 与 `tool_calls`（W5-03）：`toolsJson` 只加在非流式 `SendChatAsync`（流式 `SendChatStreamAsync` 暂不支持 `tool_calls` 增量）；`BuildRequestBody` 空白 tools 必须与旧请求体逐字节一致（测试锁定），改字段拼接顺序时同步 `LLMClientTests` 的精确断言；请求 DTO（`ChatMessage`）与响应 DTO（`ResponseMessage`）不要合并，否则请求体会多出 `tool_calls: null`；Tool Calling 响应 `content` 为空、`finish_reason = "tool_calls"` 也是成功，成功判定不能依赖 `content` 非空；`arguments` 是 JSON 字符串，W5-04 解析参数时需二次解析。
 
 ### 7.3 `LLMConfig.cs`（配置与 Key 安全）
 
@@ -1411,16 +1489,16 @@ CopyIssue(index, issue)
 
 **`ErrorKind` 枚举**：`None`、`ConfigError`、`NetworkError`、`Timeout`、`HttpError`、`AuthError`、`InsufficientBalance`、`RateLimited`、`ServerError`、`ParseError`、`Cancelled`。
 
-**属性**：`IsSuccess`、`Kind`、`Content`、`ErrorMessage`、`StatusCode`、`RawBody`、`FinishReason`（W5-01：`stop` / `length` 等；失败时为空串）、`PromptTokens`、`CompletionTokens`、`TotalTokens`、`Attempts`。
+**属性**：`IsSuccess`、`Kind`、`Content`、`ErrorMessage`、`StatusCode`、`RawBody`、`FinishReason`（W5-01：`stop` / `length` 等；失败时为空串）、`ToolCalls`（W5-03：`IReadOnlyList<ToolCall>`，模型返回的工具调用，未返回为空集合、永不为 null）、`HasToolCalls`（`ToolCalls.Count > 0`）、`PromptTokens`、`CompletionTokens`、`TotalTokens`、`Attempts`。
 
 **方法**：
 
 | 方法 | 说明 |
 |---|---|
-| `Success(content, promptTokens, completionTokens, totalTokens, rawBody, attempts = 1, finishReason = null)` | 工厂：成功结果（`FinishReason` 空则存空串） |
-| `Failure(kind, errorMessage, statusCode = 0, rawBody = null, attempts = 1)` | 工厂：失败结果（`ErrorMessage` 空则填「未知错误」） |
+| `Success(content, promptTokens, completionTokens, totalTokens, rawBody, attempts = 1, finishReason = null, toolCalls = null)` | 工厂：成功结果（`FinishReason` 空则存空串；W5-03 `toolCalls` 为 null 时存空数组） |
+| `Failure(kind, errorMessage, statusCode = 0, rawBody = null, attempts = 1)` | 工厂：失败结果（`ErrorMessage` 空则填「未知错误」；`ToolCalls` 为空数组） |
 | `IsRetryable(ErrorKind)` | 仅 `Timeout`、`NetworkError`、`RateLimited`、`ServerError` 返回 true |
-| `WithAttempts(int)`（internal） | 复制一份并更新 `Attempts`，保持对象对外只读 |
+| `WithAttempts(int)`（internal） | 复制一份并更新 `Attempts`，保持对象对外只读（保留 `FinishReason` 与 `ToolCalls`） |
 
 **维护注意**：新增 `ErrorKind` 时同步 `IsRetryable` 与 `LLMClient` 的分类 / 文案 / 测试。
 
@@ -1469,6 +1547,9 @@ CopyIssue(index, issue)
 | `_copiedGeneratedFlashUntil` | `double` | W5-01：脚本「已复制 ✓」提示截止时间（`EditorApplication.timeSinceStartup` 秒；1.5 秒） |
 | `_windowScroll` | `Vector2` | W5-02 修正：窗口整体纵向滚动位置（各区块总高度超过窗口时可滚动查看底部「输出」区，避免输出区被压扁） |
 | `_showHeaderHelp` | `bool` | W5-02 修正：顶部使用说明是否展开（默认 false 收起，只显示一行流程提示，避免长说明把「脚本生成」区与保存按钮挤出可见范围） |
+| `_lastToolCalls` | `List<ToolCall>` | W5-03：最近一次「测试工具选择」模型返回的 tool call 列表（只展示，不执行）；`ResetToolCallState()` 重置 |
+| `_lastToolCallStatus` | `string` | W5-03：工具选择区的状态提示（空指令 / 请求失败 / 已返回 / 没有返回 tool call 等） |
+| `_isSelectingTool` | `bool` | W5-03：工具选择请求进行中（结果区显示「（正在请求模型选择工具…）」）；`SelectToolAsync` 的 `finally` 复位 |
 | `_outputSegments` | `List<CodeBlockParser.OutputSegment>` | W3-05：输出区分段缓存（普通文本段 / 代码块段）；`OnEnable`、每次 `AppendOutput` 后重新 `Parse`，`Clear` 清空 |
 | `_codeStyle` | `GUIStyle` | W3-05：等宽代码样式（首次绘制时创建并缓存；字号 12、`wordWrap = true`、`richText = false`、按深浅主题设文字色） |
 | `_monospaceFont`（static） | `Font` | W3-05：进程级缓存的系统等宽字体（Consolas / Cascadia Mono / Menlo / Monaco / DejaVu Sans Mono / Courier New） |
@@ -1490,7 +1571,7 @@ CopyIssue(index, issue)
 | `OpenWindow()` | W4-01：internal static，`GetWindow<AIAssistantWindow>` + 设 `minSize = 440 × 460`（W4-03 调至 440 × 540，W4-05 调至 440 × 580，W5-01 调至 440 × 640）+ `Show()` 并返回窗口实例（`Open` 与 `ReviewSelectedScriptFromMenu` 共用） |
 | `ReviewSelectedScriptFromMenu()` | W4-01 起：菜单 `Tools/AI 助手/审查选中脚本` 入口；W4-02 起为 `OpenWindow().ReviewSelectedScript()`（打开窗口并发起审查请求） |
 | `OnEnable()` | 读取 `EditorPrefs` 的 `UnityAiAssistant.UseSystemPrompt`（W3-03）与 `UnityAiAssistant.AttachSelectedScript`（W3-04，默认 true）；订阅 `Selection.selectionChanged` 并调用 `RefreshSelectedScript()`（含 W4-01 审查输入）；W3-05 重新 `CodeBlockParser.Parse(_outputText)` 填充 `_outputSegments` 并订阅 `EditorApplication.update` |
-| `OnGUI()` | 每帧渲染：**整体套 `EditorGUILayout.BeginScrollView(_windowScroll)` 外层纵向滚动**（W5-02）→ 标题与说明（默认折叠）→ 输入区（含字数、System Prompt 开关、附上选中脚本开关与状态提示）→ 审查输入区（W4-01）→ 操作栏 → 脚本生成结果区（W5-01 / W5-02 `DrawGenerateResultArea`）→ 审查结果区（W4-03 `DrawReviewResultArea`，含 W4-05 导出按钮行）→ 输出区（W3-05 按 `_outputSegments` 分段绘制 + W5-02 底部提示）→ `EndScrollView()` |
+| `OnGUI()` | 每帧渲染：**整体套 `EditorGUILayout.BeginScrollView(_windowScroll)` 外层纵向滚动**（W5-02）→ 标题与说明（默认折叠）→ 输入区（含字数、System Prompt 开关、附上选中脚本开关与状态提示）→ 审查输入区（W4-01）→ 操作栏 → 工具调用区（W5-03 `DrawToolCallArea`）→ 脚本生成结果区（W5-01 / W5-02 `DrawGenerateResultArea`）→ 审查结果区（W4-03 `DrawReviewResultArea`，含 W4-05 导出按钮行）→ 输出区（W3-05 按 `_outputSegments` 分段绘制 + W5-02 底部提示）→ `EndScrollView()` |
 | `OnDisable()` | 取消 `Selection.selectionChanged` 与 `EditorApplication.update` 订阅（W3-05 的 `OnEditorUpdate`）；窗口关闭时触发 `_requestCts?.Cancel()`，避免回写已销毁窗口 |
 | `OnSelectionChanged()` | W3-04：Project 窗口选中项变化 → `RefreshSelectedScript()` + `Repaint()` |
 | `RefreshSelectedScript()` | W3-04：调用 `ContextPacker.TryReadSelectedScript` 刷新 `_selectedScript` / `_selectionError`；W4-01 追加调用 `RefreshReviewInput()` |
@@ -1500,7 +1581,7 @@ CopyIssue(index, issue)
 | `FormatReviewRequestLog(input, userMessage)` | internal static：W4-02 审查请求前日志 `[AI 助手] 审查请求：{路径}；带行号脚本 X 字符；审查 System Prompt Y 字符；user message Z 字符；整条请求估算约 T tokens。`；null → `[AI 助手] 审查请求：未准备审查输入。` |
 | `FormatReviewResultLog(result)` | internal static：W4-02 审查结果验收日志——成功 `解析成功，共 N 条问题（高 X / 中 Y / 低 Z[ / 未识别严重度 U]）[；字段不全已跳过 M 条][；行号超出范围 R 条（共 L 行）]；原始回复 K 字符。`；降级 `结构化解析失败（原因），已降级为纯文本显示；原始回复 K 字符。`；null → `[AI 助手] 审查结果：未解析。` |
 | `FormatReviewOutputNotice(result)` | internal static：W4-02 输出区摘要——0 条 `[审查结果] 解析成功：未发现问题（模型返回空数组 []）。`；有 N 条 `[审查结果] 解析成功：共 N 条问题（高 X / 中 Y / 低 Z…）；结果已显示在「审查结果」列表（按严重度排序），点击条目可定位到脚本行。`；降级 `[降级显示] 结构化解析失败（原因），已按纯文本保留上面的原始回复；请查看原文或重试。` |
-| `DrawHeader()` / `DrawInputArea()` / `DrawActionBar()` / `DrawOutputArea()` | 各区块绘制；W5-02 起 `DrawHeader` 顶部先显示一行流程提示「输入需求 → 点「生成脚本」→ 在「脚本生成」区点「保存到 Assets/Editor/Generated」→ 弹确认框 → 保存并刷新编译。」，长使用说明放在默认收起的 `Foldout`（`_showHeaderHelp`）里；输入区含字数、「使用 System Prompt」开关、「附上选中的 .cs 脚本」开关（请求中禁用），开关打开时调用 `DrawContextStatus()`；操作栏为「设置…」+「审查选中脚本」（请求中禁用）+「生成脚本」（W5-01，请求中禁用）+ 主按钮（发送 / 停止 / 正在停止…）+「清空」；W3-05 输出区按 `_outputSegments` 分段：普通文本用 `wordWrappedLabel`（`Trim('\n')`），代码块调 `DrawCodeBlock`，空输出显示「（尚无输出）」；W5-02 起输出区滚动视图高度固定为 `Mathf.Clamp(position.height * 0.45f, 240f, 520f)`（不再用 `ExpandHeight`），有输出时末尾追加 `FormatOutputBottomMarker(_outputText)` 提示 |
+| `DrawHeader()` / `DrawInputArea()` / `DrawActionBar()` / `DrawOutputArea()` | 各区块绘制；W5-02 起 `DrawHeader` 顶部先显示一行流程提示「输入需求 → 点「生成脚本」→ 在「脚本生成」区点「保存到 Assets/Editor/Generated」→ 弹确认框 → 保存并刷新编译。」（W5-03 追加第二行工具选择流程提示），长使用说明放在默认收起的 `Foldout`（`_showHeaderHelp`）里；输入区含字数、「使用 System Prompt」开关、「附上选中的 .cs 脚本」开关（请求中禁用），开关打开时调用 `DrawContextStatus()`；操作栏为「设置…」+「审查选中脚本」（请求中禁用）+「生成脚本」（W5-01，请求中禁用）+ 主按钮（发送 / 停止 / 正在停止…）+「清空」；W3-05 输出区按 `_outputSegments` 分段：普通文本用 `wordWrappedLabel`（`Trim('\n')`），代码块调 `DrawCodeBlock`，空输出显示「（尚无输出）」；W5-02 起输出区滚动视图高度固定为 `Mathf.Clamp(position.height * 0.45f, 240f, 520f)`（不再用 `ExpandHeight`），有输出时末尾追加 `FormatOutputBottomMarker(_outputText)` 提示 |
 | `DrawReviewInputArea()` | W4-01：审查输入区——有 `_reviewInput` 时 HelpBox 显示 `FormatSummary`（超预算用 Warning）+ Foldout「预览带行号文本（前 10 行）」（展开显示 `BuildPreview`）；选不中时黄色 HelpBox `审查输入：{_reviewError}` |
 | `DrawReviewResultArea()` | W4-03：审查结果区——五种状态（尚无结果 / 审查中 / 降级 / 0 条 / N 条）；有结果时标题 + `helpBox` 内默认样式 `ScrollView`（高度 `Clamp(N*84+8, 100, 260)`）逐条 `DrawReviewIssueItem`，下方显示 `_lastLocateStatus`（若有）；W4-05 起有 N 条时再调用 `DrawReviewExportBar()` |
 | `DrawReviewExportBar()` | W4-05：导出按钮行——「导出报告 (.md)」→ `ExportReviewReport`；「复制报告」/「复制问题清单」→ `CopyReviewReport` / `CopyReviewIssueList`（点击后 1.5 秒显示「已复制 ✓」）；按钮下方显示 `_lastReviewExportStatus` |
@@ -1510,6 +1591,10 @@ CopyIssue(index, issue)
 | `GetProjectRoot()` | W4-05：private static，`Application.dataPath` 的上一级目录（`Directory.GetParent`，异常或取不到时退回 `dataPath`） |
 | `DrawGenerateResultArea()` | W5-01 / W5-02：脚本生成区——尚无结果 / 正在生成 / 解析失败（Warning HelpBox）/ 成功（HelpBox 摘要 + 同名提醒 + 检查清单 + 按钮行 + 提示行 + 状态行 + 逐行等宽代码预览）/ 复制提示；标题「脚本生成（W5-01 生成 / W5-02 保存）」；成功时按钮行为「保存到 Assets/Editor/Generated」（W5-02，196 宽，带 tooltip，点击调 `SaveGeneratedScript`）与「复制脚本 / 已复制 ✓」，下方提示「保存前会弹确认框；只允许写入 Assets/Editor/Generated，保存后刷新编译，不会自动执行生成的脚本。」；代码预览用默认样式 `ScrollView`，高度 `Clamp(EstimateCodePreviewHeight, 140, max(300, 窗高 × 0.55))`，每行 `GUILayout.Label` 自动折行，完整绘制全部代码 |
 | `SaveGeneratedScript()` | W5-02：保存主链路（生成流程唯一写盘点）——`_lastGeneratedScript` 为空或解析失败直接返回 → `InspectTarget` 护栏（失败写状态行 + Warning，不弹框不碰磁盘）→ `EditorUtility.DisplayDialog` 确认（`FormatConfirmMessage` / `FormatConfirmOkButton` / 取消按钮，取消写状态行 + Log）→ `TrySave(projectRoot, script, exists, …)`（只有确认后才允许覆盖；失败写状态行 + Warning）→ `AssetDatabase.Refresh()` + 状态行 `FormatSavedStatus` + `Debug.Log(FormatSavedLog)`；**不执行生成的脚本** |
+| `DrawToolCallArea()` | W5-03：工具选择区——标题「工具调用（W5-03：只选择，不执行）」；「测试工具选择」按钮（112×22，带 tooltip，`_isSending` 时禁用）→ `SelectTool`；状态：正在请求（「（正在请求模型选择工具…）」）/ 有结果（HelpBox 内逐条 `N. 工具名` + 参数 JSON，无参数显示「（无参数）」）/ 尚无结果 / 状态提示行 |
+| `SelectTool()` | W5-03：按钮入口——`_isSending` 时忽略，否则 `_ = SelectToolAsync()` |
+| `SelectToolAsync()` | W5-03：工具选择主链路——输入框指令为空只写状态行 + Warning（不发请求）→ `ResetToolCallState()` → 读配置（无效写 `[配置错误]`）→ 置 `_isSending` / `_isSelectingTool` / 新 CTS → 打 `FormatSelectionRequestLog` → 输出区写 `> [工具选择] …` 与 `[工具] 附带 4 个工具定义…不执行任何场景操作` → 非流式 `SendChatAsync(instruction, token, EditorToolDefinitions.SystemPrompt, EditorToolDefinitions.BuildToolsJson())` → 成功且有 tool call：存 `_lastToolCalls`、状态行 / Log / 输出区 `FormatSelection*`；成功但无 tool call：`FormatNoToolCall*`（附 `finish_reason`）+ 原始回复追加输出区；取消 / 失败 / 未预期异常与普通发送同路径；`finally` 复位 `_isSending` / `_isSelectingTool` 并释放 CTS；**不执行任何工具 / 场景操作** |
+| `ResetToolCallState()` | W5-03：清 `_lastToolCalls` / `_lastToolCallStatus`；新一次工具选择与 `Clear()` 共用 |
 | `FormatOutputBottomMarker(outputText)` | W5-02：internal static，输出区末尾提示——空 / 仅空行返回空串；否则 `—— 已到最底部（输出共 N 行 / M 字符）——`（行数按 CRLF / CR 归一、去末尾换行后的 `\n` 计数，字符数取原始输出长度） |
 | `EstimateCodePreviewHeight(style, lines, width)` | W5-01：private static，逐行 `CalcHeight` 累加，仅用于决定预览滚动区高度（不裁剪内容） |
 | `HasExistingGeneratedFile(savePath)` | W5-01：private static，只读检查 `GetProjectRoot()` 下该建议保存路径是否已存在同名文件（空路径 / 异常一律按不存在），供 HelpBox 追加提醒；不写文件 |
@@ -1537,7 +1622,7 @@ CopyIssue(index, issue)
 | `Send()` | 防重入、取 trim 后非空问题，`_ = SendAsync(question)` |
 | `SendAsync(question)` | 读配置 → 快照 `systemPrompt` →（W3-04）若开关打开则重新 `TryReadSelectedScript` 并把 `prompt` 换成 `BuildUserMessage(script, question)`，失败则用原问题 → 管状态与 CTS → 先写 `> 问题` 与 `[上下文]` 行 → 等 `LLMClient.SendChatStreamAsync(prompt, delta, token, systemPrompt)` → 成功时校验结构、打印结构日志与上下文日志，W3-05 再打印输出区代码块统计，补 tokens；取消/失败补状态行 → finally 恢复状态并打印停止耗时日志 |
 | `AppendOutput(text)` | 追加 `text` 到 `_outputText`，W3-05 立即 `CodeBlockParser.Parse` 更新 `_outputSegments`，滚动到底部并重绘 |
-| `Clear()` | 清空输入 / 输出 / 滚动位置，W3-05 同步清空 `_outputSegments` 与复制提示状态（`_copiedCodeIndex = -1`、`_copiedFlashUntil = 0`），W4-02 起经 `ResetReviewResultState()` 同步清空 `_lastReviewResult` / `_lastReviewedInput` 与 W4-03 的问题列表 / 滚动 / 定位提示 / 复制提示，W5-01 起经 `ResetGeneratedScriptState()` 同步清空生成结果 / 预览滚动 / 状态 / 复制提示 |
+| `Clear()` | 清空输入 / 输出 / 滚动位置，W3-05 同步清空 `_outputSegments` 与复制提示状态（`_copiedCodeIndex = -1`、`_copiedFlashUntil = 0`），W4-02 起经 `ResetReviewResultState()` 同步清空 `_lastReviewResult` / `_lastReviewedInput` 与 W4-03 的问题列表 / 滚动 / 定位提示 / 复制提示，W5-01 起经 `ResetGeneratedScriptState()` 同步清空生成结果 / 预览滚动 / 状态 / 复制提示，W5-03 起经 `ResetToolCallState()` 同步清空工具选择结果与状态 |
 
 **交互规则**：
 
@@ -1556,8 +1641,9 @@ CopyIssue(index, issue)
 - 审查报告导出与复制（W4-05）：解析成功且有 N 条时列表下方显示「导出报告 (.md)」「复制报告」「复制问题清单」；点「导出报告 (.md)」把问题清单 + 修复前后对比写入项目根目录 `review-report-yyyyMMdd-HHmmss.md` 并覆盖 `review-report.md`，窗口状态行显示 `已导出：review-report-…md（同时更新 review-report.md）；共 N 条问题；X 字符。`，Console 打 `[AI 助手] 已导出审查报告：…`；「复制报告」把完整 Markdown 写入剪贴板、「复制问题清单」写入紧凑清单，按钮 1.5 秒显示「已复制 ✓」；导出 / 复制失败只写状态行与 Warning，不弹阻塞对话框；新一次审查与「清空」会清掉模型名、导出状态与复制提示。
 - 脚本生成（W5-01）：输入框写需求 → 操作栏「生成脚本」→ 输出区流式显示原始回复，结束后「脚本生成」区显示类名 / 保存路径 / 行数 / 字符数 / 五项 `✓ / ✗` 清单 / 完整逐行代码预览；点「复制脚本」把提取出的代码（不含 ``` 围栏、保留原始 Tab）写入剪贴板，按钮 1.5 秒显示「已复制 ✓」；`finish_reason = "length"`（截断）或大括号不配平时按解析失败处理，HelpBox 显示原因、原始回复保留在输出区，不展示也不复制半截脚本；同名文件存在在 HelpBox 提醒「保存时会弹覆盖确认」；输入为空只提示不发请求；请求中按钮禁用、主按钮变「停止」；新一次生成与「清空」清掉旧结果与复制提示；生成阶段**不写任何文件**。
 - 保存脚本（W5-02）：点「保存到 Assets/Editor/Generated」→ 先过 `InspectTarget` 目录护栏（越界路径直接拒绝并打 Warning，不弹框）→ 弹模态确认框（新文件按钮「保存」；同名文件提示「覆盖不可撤销」、按钮「覆盖保存」）→ 确认后写入 `Assets/Editor/Generated/{类名}.cs`（UTF-8 无 BOM、末尾换行、自动建目录）→ `AssetDatabase.Refresh()` 刷新编译；状态行显示 `已保存到 …（N 行，Unity 已刷新并编译；未自动执行）。`，Console 打 `[AI 助手] 已保存生成的脚本：…`；取消 / 拒绝 / 失败都不改磁盘，只写状态行与日志；**保存后不自动执行脚本**，需从菜单手动运行。窗口顶部说明默认收起，窗口整体可上下滚动；底部「输出」区固定 240~520px 高度、内部滚动，滚到末尾显示 `—— 已到最底部（输出共 N 行 / M 字符）——`。
+- 工具选择（W5-03）：输入框写指令（如「把 Cube 改名」）→ 点「工具调用（W5-03：只选择，不执行）」区「测试工具选择」→ 非流式请求附带 4 个工具 Schema 与 `EditorToolDefinitions.SystemPrompt` → 区域显示模型返回的 tool call（`1. rename_objects` + 参数 JSON），状态行显示 `模型选择了 N 个工具调用（W5-03 仅展示，不执行）：…`，Console 打 `[工具选择] 模型返回 …`；**不执行任何场景操作**；没有返回 tool call 时状态行与输出区提示 `finish_reason` 并把模型原始回复追加到输出区；输入框为空只提示不发请求；请求中「测试工具选择」禁用、主按钮变「停止」；新一次工具选择与「清空」清掉旧结果与状态。
 
-**维护注意**：不要在 `OnGUI` 中直接创建/发送请求或做重计算；读脚本只经 `ContextPacker.TryReadSelectedScript`（失败返回原因、不抛异常），不要在窗口里直接 `File.ReadAllText`；`Selection.selectionChanged` 与 `EditorApplication.update` 必须在 `OnDisable` 取消订阅，避免窗口销毁后回调空引用；新增按钮时同步更新 `GetPrimaryButtonState`、禁用条件与 `finally` 状态恢复路径；改停止/取消文案时同步 `AIAssistantWindowTests`；改 System Prompt 开关文案 / 默认值时同步 `EditorPrefs` 键与 `docs/practice/W3-03-system-prompt-compare.md`；改上下文提示 / 日志文案时同步 `ContextPackerTests`、`AIAssistantWindowTests` 与 `docs/practice/W3-04-context-pack-notes.md`；围栏解析 / 语言名 / 标题 / 统计文案改动同步 `CodeBlockParserTests` 与 `docs/practice/W3-05-code-block-notes.md`；**外层已有 Output ScrollView 时不要在 `DrawCodeBlock` 里再嵌套自定义样式的 ScrollView**（DarkSkin 滚动条样式参数传错会每帧刷 `horizontalscrollbardownbutton` 警告）；复制用 `block.Content` 原文，不要改成折行 / Tab 替换后的 `displayCode`；改审查输入文案 / 行号格式 / 日志时同步 `ScriptReviewInputTests` 与 `docs/practice/W4-01-review-input-notes.md`；审查 Prompt 文案（审查项 / 硬约束 / Schema / 样例）改动同步 `ReviewPromptTests` 与 `docs/practice/W4-02-review-prompt-notes.md`；解析器容错规则、severity 别名、日志 / 输出区提示文案改动同步 `ReviewResultParserTests`、`AIAssistantWindowTests` 与 `docs/practice/W4-02-review-prompt-notes.md`；审查请求**不要**接入窗口「使用 System Prompt」开关（三节 Markdown 与 JSON 数组冲突）；降级路径必须保留 `result.Content` 原文、不得清空输出区；定位 / 复制文案与行号钳制规则改动同步 `ReviewIssueLocatorTests` 与 `docs/practice/W4-03-review-list-notes.md`；问题列表区不要每帧重排（用 `_sortedReviewIssues` 缓存）、不要传自定义滚动条样式（沿用 W3-05 教训）；问题卡片不要开 `richText`（模型输出的 `List<Vector3>` 尖括号会被当富文本标签解析）；定位必须用 `_lastReviewedInput` 快照而非当前选中项；定位 / 复制失败不得抛异常，至少保留位置兜底；报告内容拼装 / 表格转义 / 修复前后对比文案改动同步 `ReviewReportBuilderTests` 与 `docs/practice/W4-05-export-report-notes.md`；写文件只经 `ReviewReportWriter.TryExport`（路径由窗口传 `GetProjectRoot()`），不要在窗口直接 `File.WriteAllText`；导出按钮行只在解析成功且 N > 0 时显示（降级 / 0 条没有可导出内容）；报告导出写到项目根目录而不是 `Assets/`，避免被 Unity 导入；导出模型名取 `_lastReviewModel`（本次审查配置），不要读响应里的 `model`；新增导出状态 / 日志文案时同步 `ReviewReportBuilderTests`；生成 Prompt 措辞（硬约束 / 安全底线 / 输出格式）与 `GeneratedFolder` / `CodeFence` / `MaxTokens` 改动同步 `ScriptGenerationPromptTests` 与 `docs/practice/W5-01-gen-script-notes.md`；解析规则（代码提取优先级、类名、`BuildSavePath`、五项检查、占位符正则、截断 / 括号配平原因）与全部文案改动同步 `GeneratedScriptParserTests`；生成请求**必须**传 `ScriptGenerationPrompt.MaxTokens`（不要回落到默认 1024，长脚本会被截断）并把 `FinishReason == "length"` 作为截断传入 `Parse`；生成成功后 `_lastGeneratedScript` 只存解析结果，不要在窗口里直接读写 `Assets/Editor/Generated/` 以外的文件（W5-01 不落盘）；代码预览与输出区代码块都要**逐行绘制**，不要改回「整段文字 + 固定估算高度」（窄窗口 / 中文折行会裁掉末尾）；`HasExistingGeneratedFile` 只读不写；生成脚本不接入窗口「使用 System Prompt」开关（用 `ScriptGenerationPrompt.System`）。保存相关（W5-02）：写盘只经 `GeneratedScriptWriter`（`InspectTarget` → `EditorUtility.DisplayDialog` → `TrySave` → 成功后 `AssetDatabase.Refresh()`），不要在窗口里直接 `File.WriteAllText` 或绕过护栏；`TrySave` 的 `overwriteExisting` 只有用户确认后才传 `exists`，不要默认传 true；保存后**不要**调用任何生成脚本的方法 / 菜单，只刷新编译；改确认框 / 保存 / 取消 / 拒绝 / 失败文案同步 `GeneratedScriptWriterTests` 与 `docs/practice/W5-02-save-guard-notes.md`；`OnGUI` 外层滚动与输出区固定高度不要改回 `ExpandHeight(true)`（内容超窗会被压扁）；顶部使用说明保持默认折叠，避免再次把「脚本生成」区挤出可见范围；`FormatOutputBottomMarker` 文案与计数口径同步 `AIAssistantWindowTests`。
+**维护注意**：不要在 `OnGUI` 中直接创建/发送请求或做重计算；读脚本只经 `ContextPacker.TryReadSelectedScript`（失败返回原因、不抛异常），不要在窗口里直接 `File.ReadAllText`；`Selection.selectionChanged` 与 `EditorApplication.update` 必须在 `OnDisable` 取消订阅，避免窗口销毁后回调空引用；新增按钮时同步更新 `GetPrimaryButtonState`、禁用条件与 `finally` 状态恢复路径；改停止/取消文案时同步 `AIAssistantWindowTests`；改 System Prompt 开关文案 / 默认值时同步 `EditorPrefs` 键与 `docs/practice/W3-03-system-prompt-compare.md`；改上下文提示 / 日志文案时同步 `ContextPackerTests`、`AIAssistantWindowTests` 与 `docs/practice/W3-04-context-pack-notes.md`；围栏解析 / 语言名 / 标题 / 统计文案改动同步 `CodeBlockParserTests` 与 `docs/practice/W3-05-code-block-notes.md`；**外层已有 Output ScrollView 时不要在 `DrawCodeBlock` 里再嵌套自定义样式的 ScrollView**（DarkSkin 滚动条样式参数传错会每帧刷 `horizontalscrollbardownbutton` 警告）；复制用 `block.Content` 原文，不要改成折行 / Tab 替换后的 `displayCode`；改审查输入文案 / 行号格式 / 日志时同步 `ScriptReviewInputTests` 与 `docs/practice/W4-01-review-input-notes.md`；审查 Prompt 文案（审查项 / 硬约束 / Schema / 样例）改动同步 `ReviewPromptTests` 与 `docs/practice/W4-02-review-prompt-notes.md`；解析器容错规则、severity 别名、日志 / 输出区提示文案改动同步 `ReviewResultParserTests`、`AIAssistantWindowTests` 与 `docs/practice/W4-02-review-prompt-notes.md`；审查请求**不要**接入窗口「使用 System Prompt」开关（三节 Markdown 与 JSON 数组冲突）；降级路径必须保留 `result.Content` 原文、不得清空输出区；定位 / 复制文案与行号钳制规则改动同步 `ReviewIssueLocatorTests` 与 `docs/practice/W4-03-review-list-notes.md`；问题列表区不要每帧重排（用 `_sortedReviewIssues` 缓存）、不要传自定义滚动条样式（沿用 W3-05 教训）；问题卡片不要开 `richText`（模型输出的 `List<Vector3>` 尖括号会被当富文本标签解析）；定位必须用 `_lastReviewedInput` 快照而非当前选中项；定位 / 复制失败不得抛异常，至少保留位置兜底；报告内容拼装 / 表格转义 / 修复前后对比文案改动同步 `ReviewReportBuilderTests` 与 `docs/practice/W4-05-export-report-notes.md`；写文件只经 `ReviewReportWriter.TryExport`（路径由窗口传 `GetProjectRoot()`），不要在窗口直接 `File.WriteAllText`；导出按钮行只在解析成功且 N > 0 时显示（降级 / 0 条没有可导出内容）；报告导出写到项目根目录而不是 `Assets/`，避免被 Unity 导入；导出模型名取 `_lastReviewModel`（本次审查配置），不要读响应里的 `model`；新增导出状态 / 日志文案时同步 `ReviewReportBuilderTests`；生成 Prompt 措辞（硬约束 / 安全底线 / 输出格式）与 `GeneratedFolder` / `CodeFence` / `MaxTokens` 改动同步 `ScriptGenerationPromptTests` 与 `docs/practice/W5-01-gen-script-notes.md`；解析规则（代码提取优先级、类名、`BuildSavePath`、五项检查、占位符正则、截断 / 括号配平原因）与全部文案改动同步 `GeneratedScriptParserTests`；生成请求**必须**传 `ScriptGenerationPrompt.MaxTokens`（不要回落到默认 1024，长脚本会被截断）并把 `FinishReason == "length"` 作为截断传入 `Parse`；生成成功后 `_lastGeneratedScript` 只存解析结果，不要在窗口里直接读写 `Assets/Editor/Generated/` 以外的文件（W5-01 不落盘）；代码预览与输出区代码块都要**逐行绘制**，不要改回「整段文字 + 固定估算高度」（窄窗口 / 中文折行会裁掉末尾）；`HasExistingGeneratedFile` 只读不写；生成脚本不接入窗口「使用 System Prompt」开关（用 `ScriptGenerationPrompt.System`）。保存相关（W5-02）：写盘只经 `GeneratedScriptWriter`（`InspectTarget` → `EditorUtility.DisplayDialog` → `TrySave` → 成功后 `AssetDatabase.Refresh()`），不要在窗口里直接 `File.WriteAllText` 或绕过护栏；`TrySave` 的 `overwriteExisting` 只有用户确认后才传 `exists`，不要默认传 true；保存后**不要**调用任何生成脚本的方法 / 菜单，只刷新编译；改确认框 / 保存 / 取消 / 拒绝 / 失败文案同步 `GeneratedScriptWriterTests` 与 `docs/practice/W5-02-save-guard-notes.md`；`OnGUI` 外层滚动与输出区固定高度不要改回 `ExpandHeight(true)`（内容超窗会被压扁）；顶部使用说明保持默认折叠，避免再次把「脚本生成」区挤出可见范围；`FormatOutputBottomMarker` 文案与计数口径同步 `AIAssistantWindowTests`；工具选择区（W5-03）**只展示不执行**，不要在 `SelectToolAsync` 里加任何场景修改；工具选择走非流式 `SendChatAsync`（流式不支持 `tool_calls` 增量）；工具定义改动同步 `EditorToolDefinitionsTests` 并重新导出仓库根 `tools.json`（单测逐字符比对，改代码不导出会失败）；`ToolCall` 文案改动同步 `ToolCallTests`；窗口不解析 `arguments` JSON（W5-04 执行器负责）。
 
 ### 7.6 `AIAssistantSettingsWindow.cs`（设置窗口）
 
@@ -1593,7 +1679,7 @@ CopyIssue(index, issue)
 
 | 文件 | 测试数 | 覆盖内容 | 典型断言 / 注意点 |
 |---|---|---|---|
-| `LLMClientTests.cs` | 11 | `BuildRequestBody` 精确 JSON（`stream:false` / `stream:true` / 带 system / 空白 system）；`ParseResponse` 正常 / 非法 JSON / 缺 `choices` / 空 body；`TryExtractErrorMessage` 正常与 HTML 体 | 请求体字段顺序与 `stream`、`max_tokens:1024` 固定；带 System Prompt 时 system 必须排在 user 前（精确 JSON 断言）；空白 systemPrompt 必须回退为只有 user；空 body 会触发 `JsonUtility` 的 `ArgumentException`，必须归为 `ParseError` |
+| `LLMClientTests.cs` | 21 | `BuildRequestBody` 精确 JSON（`stream:false` / `stream:true` / 带 system / 空白 system）；W5-03：带 tools 追加 `tools` + `tool_choice`、空白 tools 与旧请求体一致、system + tools 顺序、stream + tools；`ParseResponse` 正常 / 非法 JSON / 缺 `choices` / 空 body / 单 / 多 / 残缺 `tool_calls` / 同时有 content / 无 tool_calls 返回空；`WithAttempts` 保留 `ToolCalls`；`TryExtractErrorMessage` 正常与 HTML 体 | 请求体字段顺序与 `stream`、`max_tokens:1024` 固定；带 System Prompt 时 system 必须排在 user 前（精确 JSON 断言）；空白 systemPrompt 必须回退为只有 user；空白 tools 必须与旧请求体逐字节一致；空 body 会触发 `JsonUtility` 的 `ArgumentException`，必须归为 `ParseError` |
 | `LLMConfigTests.cs` | 3 | 缺失文件、合法文件（读取值并拼出 `/chat/completions`）、空 Key | 验证 `ValidationError` 文案含「缺少本地配置文件」等 |
 | `LLMErrorHandlingTests.cs` | 16 | 401/402/429/5xx/400/404/422 分类；各状态码提示；`error.message` 追加；3xx HTTP 与网络层 redirect 提示；网络错误关键字分类；常见网络失败翻译；保留原始错误；`IsRetryable`；构造参数默认值与非法参数；`WithAttempts` 不丢数据 | **断言了提示文案**：改 401 / 域名 / 3xx 等文案后必须同步测试；构造参数测试覆盖 `timeoutSeconds <= 0`、`maxRetries < 0`、`retryBaseDelayMilliseconds < 0` |
 | `LLMConfigSecurityTests.cs` | 14 | 仅环境变量（无文件）可用；环境变量 > 会话 > 文件；文件 Key；缺文件/空 Key 报未配置；保存后读回；保存参数校验；非 http/https 读取被拒与保存被拒；掩码不泄全 Key；会话 Key 设置/清除；配置路径偏好与恢复默认；默认路径位于项目外 | `[TearDown]` 调 `ClearSessionApiKey()`；环境变量通过 `LoadFrom` 注入，不改真实环境；保存测试用临时路径 |
@@ -1611,8 +1697,10 @@ CopyIssue(index, issue)
 | `ScriptGenerationPromptTests.cs` | 12 | `System`：角色 / 单文件单 `public class` / using / `[MenuItem]` / 禁占位符 / 确认框与 Undo 及不在 MenuItem 外自动执行 / 真实 API 与不联网不碰密钥 / 只输出一个 ```csharp 代码块；`GeneratedFolder` 与 `CodeFence` 常量；`BuildUserMessage` 含需求与目标目录、trim、`null` → `ArgumentNullException`、空白 → `ArgumentException`；`MaxTokens` 大于 1024 | 断言 Prompt 文案关键字，**改 `ScriptGenerationPrompt.System` 措辞或常量时同步** |
 | `GeneratedScriptParserTests.cs` | 47 | 正常围栏脚本提取类名 / 保存路径 / 五项检查；`csharp` / `cs` / `c#` 别名；裸代码；多块优先 csharp 且含 class；CRLF 与空行；带修饰符 / 基类 / 非 public / 泛型类名；空输入 / 空代码块 / 无围栏无 class / 围栏内无 class 的失败原因；缺 `UnityEditor` / 缺 `[MenuItem]` / 无 using 的失败项数；TODO / `NotImplementedException` / 省略注释 / 占位注释 / 多处占位明细；`BuildSavePath` 合法与非法类名；清单 / 摘要 / 同名提醒 / 请求日志 / 解析日志 / 降级日志 / 输出区提示 / 复制文案 / 空需求文案；**截断返回失败并保留 `RawText`**；**大括号不配平判失败**；字符串 / 字符 / 注释内括号不误判；`HasBalancedBraces` 负深度 | 纯字符串测试，不联网不读盘；**改提取优先级、检查规则、占位符正则、失败原因或文案时同步**；`truncated = true` 必须优先生效（即使代码看起来完整）；W5-02 起摘要 / 同名提醒 / 日志 / 输出区摘要口径为「尚未保存 / 保存时会弹覆盖确认」 |
 | `GeneratedScriptWriterTests.cs` | 19 | `InspectTarget`：合法路径输出完整路径与 `exists`、空根 / 空路径、绝对路径 / 盘符 / `..` / `.` / 子目录 / 非法文件名 / 前缀混淆 / 反斜杠归一；`TrySave`：新建落盘（UTF-8 无 BOM、末尾换行、自动建目录）、已存在未确认拒绝、确认覆盖替换、解析失败 / 空代码拒绝、非法路径不建目录；`BuildFileContent`（CRLF / 末尾空行）；`FormatConfirmMessage`（新文件 / 覆盖 / 检查未通过 / 空结果）、`FormatConfirmOkButton`；保存 / 取消 / 拒绝 / 失败状态与日志文案 | 写系统临时目录并在 `finally` 清理；**改目录护栏规则、落盘编码、确认框或日志文案时同步** |
+| `EditorToolDefinitionsTests.cs` | 23 | 4 个工具顺序与 snake_case 名、`Find`（已知 / 未知 / 空）、`NamesText`、`SystemPrompt` 非空、每个工具的参数名 / 必填 / 类型（`position` 数组 `items.type` 与 `minItems = maxItems = 3`、`set_property` 13 项枚举）、description 足够清晰、所有参数有说明、紧凑 JSON 单行含 4 个 function、`required` 数组、枚举值、缩进版有缩进与换行、文件内容末尾单换行、`EscapeJsonString` 转义、`tools.json` 与 `BuildToolsJsonFileContent()` 逐字符一致、空名 / 重复参数名 / 工厂参数校验 | 纯字符串测试；**改 `EditorToolDefinitions` 的任意说明 / 参数 / 顺序后必须重新导出 `tools.json`，否则 `ToolsJsonFile_MatchesDefinitions` 失败** |
+| `ToolCallTests.cs` | 17 | 构造 null 归一、`FormatInline`、多调用 `；` 拼接、空列表「（无）」、null 项占位、`FormatNames`、选择状态（单条 / 空）、选择日志 / 输出区摘要 / 请求日志、无 tool call 状态 / 日志 / 输出区摘要（含空 `finish_reason` → 未知）、空指令状态与日志 | 纯字符串测试；**改 `ToolCall` 文案时同步** |
 
-**怎么跑**：Unity 菜单 `Window → General → Test Runner` → `EditMode` → `Run All`，应为 **361 passed**。根据 `AGENTS.md` 要求，改完代码、提示文案或错误信息后**全量跑一遍**。
+**怎么跑**：Unity 菜单 `Window → General → Test Runner` → `EditMode` → `Run All`，应为 **411 passed**。根据 `AGENTS.md` 要求，改完代码、提示文案或错误信息后**全量跑一遍**。
 
 **扩展测试约定**：新测试放对应文件（或按新主题新建文件并在此表加行）；不读真实 Key、不写仓库目录、不依赖网络；涉及 `internal` 成员可直接调用（同一程序集 `Assembly-CSharp-Editor`）。
 
@@ -1635,6 +1723,8 @@ CopyIssue(index, issue)
 | `docs/practice/W4-05-export-report-notes.md` | W4-05 审查报告导出记录：报告结构、`ReviewReportBuilder` / `ReviewReportWriter` 成员、写盘约定（时间戳 + 固定名）、转义与边界、验收步骤 |
 | `docs/practice/W5-01-gen-script-notes.md` | W5-01 自然语言生成脚本记录：生成 Prompt 与五项检查、`ScriptGenerationPrompt` / `GeneratedScriptResult` / `GeneratedScriptParser` 成员、截断修正（`finish_reason` / `max_tokens=4096` / 括号配平）、3 次真实试跑与截断实测、验收步骤与边界 |
 | `docs/practice/W5-02-save-guard-notes.md` | W5-02 生成脚本写入文件与安全护栏记录：`GeneratedScriptWriter` 两道目录护栏与落盘约定、窗口保存链路（护栏 → 确认 → 落盘 → 刷新）、界面修正（说明折叠 / 外层滚动 / 输出区高度与「已到最底部」提示）、离线校验、验收步骤与边界 |
+| `docs/practice/W5-03-tool-schema-notes.md` | W5-03 工具 Schema 与 `tool_calls` 解析记录：4 个工具定义与 Schema 约束、`tools.json` 导出与比对、`LLMClient` 请求体与响应解析、真实接口两轮 5 条指令试跑结果、验收步骤与边界 |
+| `tools.json`（仓库根） | W5-03 工具 Schema 导出（4 个工具，缩进版，5,416 字节 / 4,026 字符）；由 `EditorToolDefinitions.BuildToolsJsonFileContent()` 生成，与代码逐字符比对 |
 | `Assets/Scripts/Test/BadExample.cs` | W4-01/W4-04 代码审查评测用埋雷脚本（运行时程序集，当前 26 行 / 673 字符）：4 雷 = `public float moveSpeed` 命名 / 可见性（L8）、`_target` 未判空（L14）、`Update` 每帧 `new List`（L16）、每帧 `GetComponent`（L19）；**W4-04 已去掉「雷 N」/ 类头答案注释，后续不要加回** |
 
 ### 7.9 `SseParser.cs`（SSE 增量解析器）
@@ -2205,6 +2295,94 @@ CopyIssue(index, issue)
 - 本类只写文件，**不要**在这里调用 `AssetDatabase.Refresh` 或执行生成脚本（刷新由窗口在成功后触发）；
 - 全部文案被 `GeneratedScriptWriterTests` 断言，改确认框 / 状态 / 日志文案同步测试与 `docs/practice/W5-02-save-guard-notes.md`。
 
+### 7.25 `EditorToolDefinition.cs`（工具参数与工具定义模型）
+
+- **位置 / 命名空间**：`Assets/Editor/Core/EditorToolDefinition.cs`，`UnityAiAssistant.Editor.Core`
+- **类型**：`public sealed class ToolParameter`、`public sealed class EditorToolDefinition`
+- **职责**：W5-03 工具 Schema 的基础类型——`ToolParameter` 描述一个参数的 JSON Schema 子集（name / type / description / required / enum / items / minItems / maxItems），`EditorToolDefinition` 描述一个工具（name / description / 参数列表）。**不包含任何执行逻辑**，也不生成 JSON（由 `EditorToolDefinitions` 负责）。
+- **依赖**：`System`、`System.Collections.Generic`；不依赖 Unity API。
+
+**关键成员**：
+
+| 成员 | 类型 | 说明 |
+|---|---|---|
+| `ToolParameter(name, type, description, required = true, enumValues = null, itemType = null, minItems = 0, maxItems = 0)` | 构造 | 名称 / 类型 / 说明空白抛 `ArgumentException`；`EnumValues` 为 null 存空数组、`ItemType` 为 null 存空串 |
+| `ToolParameter.String(name, description, required = true)` | `static` | 字符串参数（`type = "string"`） |
+| `ToolParameter.EnumString(name, description, values, required = true)` | `static` | 带 `enum` 的字符串参数；`values` 为 null / 空抛 `ArgumentException` |
+| `ToolParameter.NumberArray(name, description, itemCount, required = true)` | `static` | 固定长度数字数组：`type = "array"`、`ItemType = "number"`、`MinItems = MaxItems = itemCount`；`itemCount <= 0` 抛 `ArgumentOutOfRangeException` |
+| `EditorToolDefinition(name, description, params ToolParameter[] parameters)` | 构造 | 名称 / 说明空白抛 `ArgumentException`；参数为 null 或参数名重复抛 `ArgumentException` |
+| `FindParameter(name)` | 方法 | 按参数名查找（区分大小写），找不到返回 null |
+| `GetRequiredParameterNames()` | 方法 | 按定义顺序返回必填参数名（用于 Schema `required` 数组） |
+
+**调用关系**：
+- 谁调用它：`EditorToolDefinitions`（构建 `All`）、`EditorToolDefinitionsTests`、`.scratch/w5-03-verify`（离线校验）。
+- 它调用谁：仅 `System.*`。
+
+**维护注意**：
+- 只建模 OpenAI / DeepSeek function calling 常用的 JSON Schema 子集（string / number / array + enum + items），够 4 个工具用即可，不引入第三方 JSON 库；
+- 参数名不要重复（构造已校验）；新增参数工厂时同步 `EditorToolDefinitions.AppendParameterSchema` 的输出字段与测试。
+
+### 7.26 `EditorToolDefinitions.cs`（4 个编辑器工具定义与 tools JSON）
+
+- **位置 / 命名空间**：`Assets/Editor/Core/EditorToolDefinitions.cs`，`UnityAiAssistant.Editor.Core`
+- **类型**：`public static class EditorToolDefinitions`
+- **职责**：W5-03 的 4 个工具定义**唯一数据源**：工具名常量、`SetPropertyNames` 13 项属性枚举、`All` 定义数组、工具选择用 `SystemPrompt`，以及导出 OpenAI 兼容的 `tools` JSON（紧凑 / 缩进 / 文件内容）与 JSON 转义。**只定义 Schema，不执行任何工具**（执行器在 W5-04）。
+- **依赖**：`System`、`System.Text`；同文件类型 `ToolParameter` / `EditorToolDefinition`；不依赖 Unity API。
+
+**关键成员**：
+
+| 成员 | 类型 | 说明 |
+|---|---|---|
+| `CreateObject` / `RenameObjects` / `SetProperty` / `AddComponent` | `const string` | 工具名：`create_object` / `rename_objects` / `set_property` / `add_component` |
+| `SetPropertyNames` | `static readonly string[]` | `set_property.property` 的 13 个允许取值（`active`、`static`、`tag`、`layer`、`position.x~z`、`rotation.x~z`、`localScale.x~z`），W5-04 执行器按同一列表分派 |
+| `SystemPrompt` | `const string` | 工具选择用 System Prompt：根据中文指令从提供的工具中选最合适的一个并填参数，只调用提供的工具、不编造工具名或参数、不输出多余解释，参数无法确定时用最保守默认值 |
+| `All` | `static readonly EditorToolDefinition[]` | 4 个工具定义（顺序即 `tools` 数组顺序）；每个工具 2~3 个必填参数，description 含「什么时候用 + 参数语义 + 示例」 |
+| `NamesText` | `static string` | `create_object / rename_objects / set_property / add_component` |
+| `Find(name)` | `static EditorToolDefinition` | 按工具名查找（区分大小写），找不到返回 null |
+| `BuildToolsJson()` / `BuildToolsJson(pretty)` | `static string` | 生成 `[{"type":"function","function":{"name","description","parameters":{"type":"object","properties":{…},"required":[…]}}}, …]`；紧凑单行用于请求体，`pretty = true` 时 2 空格缩进 |
+| `BuildToolsJsonFileContent()` | `static string` | 缩进版 + 末尾换行，仓库根 `tools.json` 的内容（单测逐字符比对） |
+| `EscapeJsonString(value)` | `internal static string` | JSON 字符串转义：`"`、`\`、`\b`、`\f`、`\n`、`\r`、`\t`、其余控制字符 `\uXXXX` |
+
+**调用关系**：
+- 谁调用它：`AIAssistantWindow.SelectToolAsync`（`SystemPrompt` / `BuildToolsJson()` / `All` / `NamesText`）、`EditorToolDefinitionsTests`、`LLMClientTests`、`.scratch/w5-03-verify` / `w5-03-tool-trial`（离线校验与试跑，不入库）。
+- 它调用谁：`EditorToolDefinition` / `ToolParameter`。
+
+**维护注意**：
+- 改任何工具名 / 说明 / 参数 / 顺序后，**必须重新导出仓库根 `tools.json`**（`BuildToolsJsonFileContent()` 输出 UTF-8 无 BOM），否则 `EditorToolDefinitionsTests.ToolsJsonFile_MatchesDefinitions` 失败；
+- 参数名固定为 `prefabName/name/position`、`keyword/prefix`、`name/property/value`、`name/component`，W5-04 执行器按同一套名字解析，不要随意改名；
+- `tools` 字段由 `LLMClient.BuildRequestBody` 字符串拼接（`JsonUtility` 不能嵌入原始 JSON），本类只输出数组本身（不含外层 `tools` 键）；
+- `set_property.value` 一律 `string` 类型（布尔 / 数字 / 标签 / 层都写成字符串），类型转换与非法值报错由 W5-04 执行器负责。
+
+### 7.27 `ToolCall.cs`（工具调用模型与文案）
+
+- **位置 / 命名空间**：`Assets/Editor/Core/ToolCall.cs`，`UnityAiAssistant.Editor.Core`
+- **类型**：`public sealed class ToolCall`
+- **职责**：W5-03 模型返回的一次工具调用：`Id` / `Name` / `ArgumentsJson`，外加工具选择区 / Console 日志 / 输出区摘要用的纯文案函数。**只承载数据，不解析 `arguments`、不执行工具**。
+- **依赖**：`System`、`System.Collections.Generic`、`System.Text`；不依赖 Unity API。
+
+**关键成员**：
+
+| 成员 | 类型 | 说明 |
+|---|---|---|
+| `Id` / `Name` / `ArgumentsJson` | `string` 属性 | 调用 id（W5-04 回传 tool 消息用）/ 工具名 / 参数 JSON **字符串**（需二次解析）；构造把 null 归一为空串 |
+| `FormatInline()` | 实例方法 | `工具名(参数 JSON)` |
+| `FormatCallsInline(calls)` | `static` | 多个调用用 `；` 分隔；空 / null 返回「（无）」；null 项显示「（空）」 |
+| `FormatNames(calls)` | `static` | 只列工具名，`、` 分隔；空返回「（无）」（用于请求成功日志） |
+| `FormatSelectionStatus(calls)` | `static` | 窗口状态行 `模型选择了 N 个工具调用（W5-03 仅展示，不执行）：…`；空列表「模型没有返回 tool call。」 |
+| `FormatSelectionLog(calls)` / `FormatSelectionOutputNotice(calls)` | `static` | Console `[工具选择] 模型返回 N 个 tool call：…`；输出区 `[工具选择] 模型选择了 N 个工具调用（W5-03 只展示，不执行）：…` |
+| `FormatSelectionRequestLog(instruction, toolCount, toolsJsonLength)` | `static` | 请求前日志 `[工具选择] 请求：附带 N 个工具定义（tools JSON M 字符），指令：…` |
+| `FormatNoToolCallStatus` / `FormatNoToolCallLog` / `FormatNoToolCallOutputNotice(finishReason)` | `static` | 没有返回 tool call 时的状态行 / Warning / 输出区摘要（附 `finish_reason`，空白显示「未知」） |
+| `FormatEmptyInstructionStatus()` / `FormatEmptyInstructionLog()` | `static` | 输入框为空时的状态行与 Warning |
+
+**调用关系**：
+- 谁调用它：`LLMClient.MapToolCalls`（构造）、`LLMClient.HandleResponse`（`FormatNames` 写成功日志）、`AIAssistantWindow.DrawToolCallArea` / `SelectToolAsync`、`ToolCallTests`、`LLMClientTests`。
+- 它调用谁：仅 `System.*`。
+
+**维护注意**：
+- `ArgumentsJson` 是原始字符串，不要在窗口里解析或信任其内容（W5-04 执行器负责二次解析与校验）；
+- 文案被 `ToolCallTests` 断言，改动时同步测试与 `docs/practice/W5-03-tool-schema-notes.md`；
+- 新增 `ToolCall` 字段时同步 `LLMClient.MapToolCalls` 与 `ToolCallDto`。
+
 ---
 
 ## 8. 配置、外部接口与日志
@@ -2278,6 +2456,67 @@ data: [DONE]
 
 > 注意：响应块里的 `model` 可能回显为 `deepseek-flash`（请求的是 `deepseek-chat`），代码里不要拿响应 `model` 做判断。
 
+**带 tools 的请求体（W5-03，`SendChatAsync` 传入 `toolsJson`；节选）**：
+
+```json
+{
+    "model": "deepseek-chat",
+    "messages": [
+        { "role": "system", "content": "你是 Unity 编辑器操作助手。…" },
+        { "role": "user", "content": "把 Cube 改名" }
+    ],
+    "stream": false,
+    "max_tokens": 1024,
+    "tools": [
+        {
+            "type": "function",
+            "function": {
+                "name": "rename_objects",
+                "description": "给当前场景中名称包含 keyword 的所有 GameObject 在原名前加上 prefix 前缀…",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "keyword": { "type": "string", "description": "名称关键字（区分大小写的包含匹配）…" },
+                        "prefix": { "type": "string", "description": "加在原名前面的前缀…" }
+                    },
+                    "required": ["keyword", "prefix"]
+                }
+            }
+        }
+    ],
+    "tool_choice": "auto"
+}
+```
+
+> `tools` 数组共 4 个 function（`create_object` / `rename_objects` / `set_property` / `add_component`），完整缩进版见仓库根 `tools.json`；紧凑版（单行）由 `EditorToolDefinitions.BuildToolsJson()` 生成塞进请求体。`toolsJson` 为 null / 空白时不发 `tools` / `tool_choice`，请求体与旧版逐字节一致。
+
+**带 `tool_calls` 的响应（W5-03；节选）**：
+
+```json
+{
+    "choices": [
+        {
+            "index": 0,
+            "message": {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "call_00_xxx",
+                        "type": "function",
+                        "function": { "name": "rename_objects", "arguments": "{\"keyword\": \"Cube\", \"prefix\": \"Renamed_\"}" }
+                    }
+                ]
+            },
+            "finish_reason": "tool_calls"
+        }
+    ],
+    "usage": { "prompt_tokens": 1369, "completion_tokens": 56, "total_tokens": 1425 }
+}
+```
+
+> 实测（`deepseek-flash`）：`content` 为空字符串、`finish_reason = "tool_calls"`、`tool_calls[i]` 带 `index` 字段；`arguments` 是 **JSON 字符串**（值里可能带空格），需要再解析一次才是参数对象（W5-04 负责）。
+
 ### 8.3 Console 日志约定
 
 | 前缀 | 示例 / 含义 | 级别 |
@@ -2325,6 +2564,12 @@ data: [DONE]
 | `[AI 助手] 已取消保存生成的脚本：Assets/Editor/Generated/BatchRenameTool.cs（未写入文件）。` | W5-02 确认框点「取消」：未写入任何文件 | Log |
 | `[AI 助手] 拒绝保存生成的脚本（{路径}）：{中文原因}。` | W5-02 目录护栏拒绝（路径越界 / 非法文件名等），不弹确认框、不创建文件；窗口状态行同时显示 `保存被拒绝：{原因}` | Warning |
 | `[AI 助手] 保存生成的脚本失败：{原因}。` | W5-02 写盘失败（已存在未确认覆盖 / IO 异常）；窗口状态行同时显示 `保存失败：{原因}` | Warning |
+| `[工具选择] 请求：附带 4 个工具定义（tools JSON N 字符），指令：把 Cube 改名` | W5-03 点击「测试工具选择」请求前：工具个数、tools JSON 字符数与指令原文 | Log |
+| `[工具选择] 模型返回 1 个 tool call：rename_objects({"keyword":"Cube","prefix":"Renamed_"})` | W5-03 模型返回 tool call：个数与「工具名(参数 JSON)」；窗口状态行显示 `模型选择了 N 个工具调用（W5-03 仅展示，不执行）：…` | Log |
+| `[工具选择] 模型没有返回 tool call（finish_reason=stop）。` | W5-03 模型没有返回 tool call（如指令与场景无关，模型直接文字回答）；输出区摘要后追加模型原始回复 | Warning |
+| `[AI 助手] 工具选择：输入框为空，未发起请求。` | W5-03 输入框为空点「测试工具选择」 | Warning |
+| `[AI 助手] 工具选择请求已停止，按钮已恢复为「发送」。` | W5-03 工具选择请求中途点「停止」 | Log |
+| `[AI 助手] 工具选择时发生未预期异常：...` | W5-03 工具选择流程兜底异常（正常不应出现） | Error |
 | `[LLMClient] 第 n/3 次流式请求失败（Kind）：原因，x 秒后重试。` | 流式自动重试前（仅尚未输出内容时） | Warning |
 | `[LLMClient] 流式请求超时（超过 30 秒没有收到新内容）：...` | 流式空闲超时 | Warning |
 | `[LLMClient] 流式响应提前结束（未收到 [DONE] 或 finish_reason）：...` / `流式响应返回错误：...` | 流被截断 / 接口 error 块 / 非法 JSON | Warning |
@@ -2398,7 +2643,7 @@ data: [DONE]
 | 文档 | 内容 |
 |---|---|
 | [`README.md`](../README.md) | 仓库入口与打开方式 |
-| [`AGENTS.md`](../AGENTS.md) | 项目约定 v0.6：环境、命名、红线、验收、已知坑、§9 评测基线 |
+| [`AGENTS.md`](../AGENTS.md) | 项目约定 v0.7：环境、命名、红线、验收、已知坑、§9 评测基线 |
 | [`docs/weekly/week1.md`](weekly/week1.md) | 第 1 周复盘（工具与规范就位） |
 | [`docs/weekly/week2.md`](weekly/week2.md) | 第 2 周复盘（最小闭环，40 测试） |
 | [`docs/weekly/week3.md`](weekly/week3.md) | 第 3 周复盘（流式输出 + 上下文打包 + 代码块复制，116 测试） |
@@ -2417,6 +2662,7 @@ data: [DONE]
 | [`docs/practice/W4-05-export-report-notes.md`](practice/W4-05-export-report-notes.md) | W4-05 审查报告导出：报告结构、写盘约定、转义与边界、验收步骤 |
 | [`docs/practice/W5-01-gen-script-notes.md`](practice/W5-01-gen-script-notes.md) | W5-01 自然语言生成 Editor 脚本：生成 Prompt、解析与截断修正、3 次试跑、验收与边界 |
 | [`docs/practice/W5-02-save-guard-notes.md`](practice/W5-02-save-guard-notes.md) | W5-02 生成脚本写入文件与安全护栏：目录护栏、确认框、落盘与刷新、界面修正、验收与边界 |
+| [`docs/practice/W5-03-tool-schema-notes.md`](practice/W5-03-tool-schema-notes.md) | W5-03 工具 Schema 与 `tool_calls` 解析：4 个工具定义、`tools.json`、请求体与解析、试跑结果、验收与边界 |
 
 ### 10.2 术语表
 

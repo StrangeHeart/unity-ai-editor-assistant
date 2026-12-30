@@ -1,7 +1,7 @@
-# AGENTS.md — 项目约定 v0.6
+# AGENTS.md — 项目约定 v0.7
 
 > 任何 AI（Cursor / Copilot / 其他助手）在本仓库写代码前**先读本文件**。人也要照它 review。
-> 上次更新：2026-12-30（v0.6：W5-02 生成脚本保存与目录护栏——测试 339 → 361；已知坑补充「保存护栏与确认框」「窗口外层滚动 / 顶部说明折叠 / 输出区固定高度与底部提示」）。
+> 上次更新：2026-12-30（v0.7：W5-03 工具 Schema 与 `tool_calls` 解析——测试 361 → 411；已知坑补充「`tools` 字段拼接与响应 DTO 分离」「`tools.json` 与代码同步」「W5-03 只选择不执行」）。
 
 ## 1. 项目是什么
 
@@ -18,7 +18,7 @@
 | 程序集 | 仅 Editor 侧（`Assets/Editor/` → `Assembly-CSharp-Editor`）；**不涉及热更**（无 HybridCLR / YooAsset），不引入第三方 DLL，除非先讨论并说明理由 |
 | 命名空间 | 根 `UnityAiAssistant`，按层：`UnityAiAssistant.Editor.Core` / `.Tools` / `.UI` |
 | AI 编码工具 | Cursor；LLM 走 **OpenAI 兼容接口**（默认 DeepSeek，`baseUrl` / `model` 可配置） |
-| 测试 | Unity Test Framework 1.1.33：EditMode 测试放 `Assets/Tests/Editor/`（编入 `Assembly-CSharp-Editor`，无需 asmdef；当前 **361 个**）；**改完代码 / 提示文案 / 接口 / 常量 / 错误信息后全量 Run All** |
+| 测试 | Unity Test Framework 1.1.33：EditMode 测试放 `Assets/Tests/Editor/`（编入 `Assembly-CSharp-Editor`，无需 asmdef；当前 **411 个**）；**改完代码 / 提示文案 / 接口 / 常量 / 错误信息后全量 Run All** |
 
 ## 3. 目录结构
 
@@ -98,6 +98,9 @@ README.md
 - **生成目录与导出产物不入库（W5-01/02）**：`Assets/Editor/Generated/`（W5-02 起生成脚本的写入目录）与 `Assets/Editor/Generated.meta` 已加入 `.gitignore`；生成脚本属于本机产出，不要用 `git add -f` 把它们提交（`.meta` 正常随资源提交的规则仅适用于受控资源）。
 - **生成脚本落盘必须过护栏与确认（W5-02）**：写盘只经 `GeneratedScriptWriter`——`InspectTarget` 两道护栏（字符串层拒绝绝对路径 / 盘符 / `:` / 空段 / `.` / `..` / 子目录 / 非法文件名，`Path.GetFullPath` 层确认仍在 `Assets/Editor/Generated/` 下且带分隔符比较防 `GeneratedX` 前缀混淆）；窗口按「护栏 → `EditorUtility.DisplayDialog` 确认（同名提示覆盖不可撤销、按钮「覆盖保存」）→ `TrySave` → 成功后 `AssetDatabase.Refresh()`」顺序执行；`TrySave` 的 `overwriteExisting` 只有用户确认后才传 true；保存后**不执行**生成脚本（确认框与状态行写明需从菜单手动运行）；取消 / 拒绝 / 失败都不改磁盘。
 - **窗口布局：外层滚动 + 说明折叠 + 输出区固定高度（W5-02）**：窗口各区块直接堆叠且无外层滚动时，顶部约 1,200 字符的使用说明在 440 宽窗口占 500px+，会把下方「脚本生成」区（含保存按钮）挤出可见范围；底部「输出」区靠 `ExpandHeight(true)` 分剩余高度，上方内容高时被压到接近 0。修正：`OnGUI` 整体套 `BeginScrollView(_windowScroll)`；顶部只留一行流程提示，长说明放默认收起的 `Foldout`（`_showHeaderHelp`）；输出区改用固定自适应高度 `Clamp(窗高 × 0.45, 240, 520)`（内部仍可滚动）并在末尾追加 `FormatOutputBottomMarker`「—— 已到最底部（输出共 N 行 / M 字符）——」。**不要再改回 `ExpandHeight` 或把长说明默认展开。**
+- **`tools` 字段用字符串拼接、请求 DTO 与响应 DTO 分开（W5-03）**：`JsonUtility` 不能嵌入原始 JSON 对象，也不能表达多态；`BuildRequestBody(..., toolsJson)` 在 `JsonUtility.ToJson(body)` 的闭合 `}` 前拼 `,"tools":<toolsJson>,"tool_choice":"auto"}`，**`toolsJson` 为 null / 空白时必须返回旧 JSON（测试逐字节锁定）**；请求仍用 `ChatMessage { role, content }`，响应单独用 `ResponseMessage { role, content, tool_calls }` + `ToolCallDto` / `ToolCallFunctionDto`——合并会导致请求体多出 `tool_calls: null`。Tool Calling 响应 `content` 为空、`finish_reason = "tool_calls"` 也是成功，成功判定不能依赖 `content` 非空。`arguments` 是 **JSON 字符串**（值里可能带空格），W5-04 解析参数时必须二次解析并做容错。
+- **`tools.json` 与代码必须同步（W5-03）**：仓库根 `tools.json` 由 `EditorToolDefinitions.BuildToolsJsonFileContent()` 导出，`EditorToolDefinitionsTests.ToolsJsonFile_MatchesDefinitions` 逐字符比对；**改 `EditorToolDefinitions` 的工具名 / 说明 / 参数 / 顺序后必须重新导出 `tools.json`（UTF-8 无 BOM）**，否则全量测试失败。`set_property` 的 `property` 用 13 项枚举、`position` 用固定 3 个 number 约束，参数名固定（W5-04 执行器按同一套名字解析）。
+- **W5-03 只选择不执行（W5-03）**：`EditorToolDefinition` / `EditorToolDefinitions` / `ToolCall` 与窗口「工具调用」区**不做任何场景 / 文件写操作**，`SelectToolAsync` 只非流式请求并展示工具名与参数 JSON；流式 `SendChatStreamAsync` 暂不支持 `tool_calls` 增量（`delta.tool_calls` 是分片参数，需拼接）；执行器、确认与 `Undo` 全部留给 W5-04。
 
 ---
 
@@ -114,4 +117,4 @@ README.md
 - **局限**：单文件 26 行、单模型、默认温度、5 次；只代表「显式性能 / 空引用 / 命名」类问题的小文件基线，不能推断大文件或其他模型；严重度在边界会波动，UI 依赖 `GetSortedIssues()` 程序排序；评测数据由离线脚本调用与窗口相同的 Prompt / 解析器 / 请求体得到（窗口手工复现步骤见记录 §8）。
 
 ---
-_变更记录：v0.0 项目初始化草稿（2026-12-15）→ v0.1 补全环境、命名、目录边界、红线与验收（2026-12-17）→ v0.2 更新 Key 存储与三级优先级、网络红线（http/https、禁止重定向、失败转 LLMResult、Abort 主线程）、测试全量要求、新增「已知坑」（2026-12-22，W2-06）→ v0.2 补充 `docs/ARCHITECTURE.md` 目录与验收同步项（2026-12-22）。→ v0.3 补充 SSE 流式红线（按字节缓冲整行 UTF-8 解码、空闲超时、仅未输出前重试、取消保留内容、回调加锁）、已知坑新增 SSE 跨块、流式重试、token 粗估 / 上下文截断、嵌套 ScrollView 样式警告、改文案同步测试、导入期改文件→ v0.4 新增 §9 评测基线（W4-04）、已知坑新增答案注释、模型输出需程序归一排序、`richText = false`、报告落盘与表格转义、评测期 500 重试、外部编辑器跳行（2026-12-29，W4-06）→ v0.5 测试数 280 → 339，已知坑新增生成脚本 `max_tokens` 截断与 `finish_reason`、代码预览逐行绘制、生成目录不入库（2026-12-30，W5-01）→ v0.6 测试数 339 → 361，已知坑新增生成脚本落盘护栏与确认框、窗口外层滚动 / 说明折叠 / 输出区固定高度与底部提示（2026-12-30，W5-02）。_
+_变更记录：v0.0 项目初始化草稿（2026-12-15）→ v0.1 补全环境、命名、目录边界、红线与验收（2026-12-17）→ v0.2 更新 Key 存储与三级优先级、网络红线（http/https、禁止重定向、失败转 LLMResult、Abort 主线程）、测试全量要求、新增「已知坑」（2026-12-22，W2-06）→ v0.2 补充 `docs/ARCHITECTURE.md` 目录与验收同步项（2026-12-22）。→ v0.3 补充 SSE 流式红线（按字节缓冲整行 UTF-8 解码、空闲超时、仅未输出前重试、取消保留内容、回调加锁）、已知坑新增 SSE 跨块、流式重试、token 粗估 / 上下文截断、嵌套 ScrollView 样式警告、改文案同步测试、导入期改文件→ v0.4 新增 §9 评测基线（W4-04）、已知坑新增答案注释、模型输出需程序归一排序、`richText = false`、报告落盘与表格转义、评测期 500 重试、外部编辑器跳行（2026-12-29，W4-06）→ v0.5 测试数 280 → 339，已知坑新增生成脚本 `max_tokens` 截断与 `finish_reason`、代码预览逐行绘制、生成目录不入库（2026-12-30，W5-01）→ v0.6 测试数 339 → 361，已知坑新增生成脚本落盘护栏与确认框、窗口外层滚动 / 说明折叠 / 输出区固定高度与底部提示（2026-12-30，W5-02）→ v0.7 测试数 361 → 411，已知坑新增 `tools` 字段拼接与响应 DTO 分离、`tools.json` 与代码同步、W5-03 只选择不执行（2026-12-30，W5-03）。_
