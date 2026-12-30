@@ -237,5 +237,37 @@ namespace UnityAiAssistant.Editor.Tests
             StringAssert.Contains("[降级显示] 结构化解析失败（", notice);
             StringAssert.Contains("请查看原文或重试", notice);
         }
+
+        // ---------- W5-02：输出区底部提示 ----------
+
+        [Test]
+        public void FormatOutputBottomMarker_EmptyOrBlank_ReturnsEmpty()
+        {
+            Assert.AreEqual(string.Empty, AIAssistantWindow.FormatOutputBottomMarker(null));
+            Assert.AreEqual(string.Empty, AIAssistantWindow.FormatOutputBottomMarker(string.Empty));
+            Assert.AreEqual(string.Empty, AIAssistantWindow.FormatOutputBottomMarker("\n\n"));
+        }
+
+        [Test]
+        public void FormatOutputBottomMarker_WithLines_ReportsNormalizedLineCountAndChars()
+        {
+            string output = "line1\r\nline2\n\n";
+
+            string marker = AIAssistantWindow.FormatOutputBottomMarker(output);
+
+            StringAssert.Contains("已到最底部", marker);
+            StringAssert.Contains("输出共 2 行", marker);
+            StringAssert.Contains("14 字符", marker);
+        }
+
+        [Test]
+        public void FormatOutputBottomMarker_SingleLine_ReportsOneLine()
+        {
+            string marker = AIAssistantWindow.FormatOutputBottomMarker("only one line");
+
+            StringAssert.Contains("已到最底部", marker);
+            StringAssert.Contains("输出共 1 行", marker);
+            StringAssert.Contains("13 字符", marker);
+        }
     }
 }

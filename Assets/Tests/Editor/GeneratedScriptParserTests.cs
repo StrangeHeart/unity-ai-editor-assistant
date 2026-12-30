@@ -405,7 +405,7 @@ namespace UnityAiAssistant.Editor.Tests
             string summary = GeneratedScriptParser.FormatSummary(ParseGood());
 
             StringAssert.Contains("类名：BatchRenameTool", summary);
-            StringAssert.Contains("保存路径（W5-02 起才写入，当前不保存）：Assets/Editor/Generated/BatchRenameTool.cs", summary);
+            StringAssert.Contains("保存路径：Assets/Editor/Generated/BatchRenameTool.cs", summary);
             StringAssert.Contains("12 行 / " + GoodScript.Length + " 字符", summary);
             StringAssert.Contains("检查全部通过", summary);
         }
@@ -437,7 +437,7 @@ namespace UnityAiAssistant.Editor.Tests
 
             StringAssert.Contains("项目中已存在同名脚本", note);
             StringAssert.Contains("Assets/Editor/Generated/BatchRenameTool.cs", note);
-            StringAssert.Contains("W5-02 保存时会提示覆盖", note);
+            StringAssert.Contains("保存时会弹覆盖确认", note);
             Assert.AreEqual(string.Empty, GeneratedScriptParser.FormatExistingFileNote("Assets/Editor/Generated/BatchRenameTool.cs", false));
             Assert.AreEqual(string.Empty, GeneratedScriptParser.FormatExistingFileNote(string.Empty, true));
         }
@@ -449,7 +449,7 @@ namespace UnityAiAssistant.Editor.Tests
 
             StringAssert.Contains("[AI 助手] 生成结果：解析成功", log);
             StringAssert.Contains("类名 BatchRenameTool", log);
-            StringAssert.Contains("保存路径 Assets/Editor/Generated/BatchRenameTool.cs（仅显示，未保存）", log);
+            StringAssert.Contains("保存路径 Assets/Editor/Generated/BatchRenameTool.cs（仅生成，尚未保存）", log);
             StringAssert.Contains("检查全部通过", log);
             StringAssert.Contains("原始回复", log);
         }
@@ -502,7 +502,7 @@ namespace UnityAiAssistant.Editor.Tests
             string notice = GeneratedScriptParser.FormatOutputNotice(ParseGood());
 
             StringAssert.Contains("[生成结果] 解析成功：类名 BatchRenameTool", notice);
-            StringAssert.Contains("保存路径（W5-02 起才写入，当前不保存）Assets/Editor/Generated/BatchRenameTool.cs", notice);
+            StringAssert.Contains("保存路径 Assets/Editor/Generated/BatchRenameTool.cs（尚未保存）", notice);
             StringAssert.Contains("检查全部通过", notice);
             StringAssert.Contains("「脚本生成」区", notice);
         }

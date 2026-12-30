@@ -193,7 +193,7 @@ namespace UnityAiAssistant.Editor.Core
 
             StringBuilder builder = new StringBuilder();
             builder.Append("类名：").Append(result.ClassName).Append('\n');
-            builder.Append("保存路径（W5-02 起才写入，当前不保存）：").Append(result.SavePath).Append('\n');
+            builder.Append("保存路径：").Append(result.SavePath).Append('\n');
             builder.Append(result.LineCount.ToString("N0", CultureInfo.InvariantCulture))
                 .Append(" 行 / ")
                 .Append(result.CharCount.ToString("N0", CultureInfo.InvariantCulture))
@@ -205,7 +205,7 @@ namespace UnityAiAssistant.Editor.Core
         }
 
         /// <summary>
-        /// 同名文件提示（窗口显示）：项目里已存在该保存路径时返回提醒（W5-02 保存时会提示覆盖），
+        /// 同名文件提示（窗口显示）：项目里已存在该保存路径时返回提醒（保存时会弹覆盖确认），
         /// 否则或路径为空返回空字符串。
         /// </summary>
         public static string FormatExistingFileNote(string savePath, bool exists)
@@ -215,7 +215,7 @@ namespace UnityAiAssistant.Editor.Core
                 return string.Empty;
             }
 
-            return "注意：项目中已存在同名脚本 " + savePath + "，W5-02 保存时会提示覆盖。";
+            return "注意：项目中已存在同名脚本 " + savePath + "，保存时会弹覆盖确认。";
         }
 
         /// <summary>
@@ -259,7 +259,7 @@ namespace UnityAiAssistant.Editor.Core
                 ? "检查全部通过"
                 : "检查未通过 " + result.FailedCheckCount.ToString(CultureInfo.InvariantCulture) + " 项";
 
-            return $"[AI 助手] 生成结果：解析成功，类名 {result.ClassName}；保存路径 {result.SavePath}（仅显示，未保存）；" +
+            return $"[AI 助手] 生成结果：解析成功，类名 {result.ClassName}；保存路径 {result.SavePath}（仅生成，尚未保存）；" +
                    $"{result.LineCount:N0} 行 / {result.CharCount:N0} 字符；{checkText}；原始回复 {rawChars} 字符。";
         }
 
@@ -280,7 +280,7 @@ namespace UnityAiAssistant.Editor.Core
 
         /// <summary>
         /// 生成结束后追加到输出区的结构化摘要（纯逻辑，便于单测）：
-        /// - 成功：`[生成结果] 解析成功：类名 X；保存路径（W5-02 起才写入，当前不保存）Assets/...；N 行 / M 字符；检查全部通过（或：检查有 K 项未通过：…）（详见「脚本生成」区）。`
+        /// - 成功：`[生成结果] 解析成功：类名 X；保存路径 Assets/...（尚未保存）；N 行 / M 字符；检查全部通过（或：检查有 K 项未通过：…）（详见「脚本生成」区）。`
         /// - 降级：`[降级显示] 生成的脚本解析失败（原因），已按纯文本保留上面的原始回复，未生成保存路径；可重试或手动检查。`
         /// </summary>
         public static string FormatOutputNotice(GeneratedScriptResult result)
@@ -299,7 +299,7 @@ namespace UnityAiAssistant.Editor.Core
                 ? "检查全部通过"
                 : "检查有 " + result.FailedCheckCount.ToString(CultureInfo.InvariantCulture) + " 项未通过：" + FormatFailedChecks(result);
 
-            return $"[生成结果] 解析成功：类名 {result.ClassName}；保存路径（W5-02 起才写入，当前不保存）{result.SavePath}；" +
+            return $"[生成结果] 解析成功：类名 {result.ClassName}；保存路径 {result.SavePath}（尚未保存）；" +
                    $"{result.LineCount:N0} 行 / {result.CharCount:N0} 字符；{checkText}（详见「脚本生成」区）。";
         }
 

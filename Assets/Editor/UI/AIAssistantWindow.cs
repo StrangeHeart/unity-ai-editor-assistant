@@ -42,7 +42,10 @@ namespace UnityAiAssistant.Editor.UI
     /// （<see cref="ScriptGenerationPrompt.System"/>）流式请求模型，要求只输出一个完整 C# 文件；
     /// 回复由 <see cref="GeneratedScriptParser"/> 提取代码、识别类名并计算建议保存路径
     /// （`Assets/Editor/Generated/{类名}.cs`）与检查清单（using / [MenuItem] / 占位符），
-    /// 「脚本生成」区显示类名、保存路径、检查清单与代码预览，并提供「复制脚本」；**只显示不保存**，写盘与确认框在 W5-02。
+    /// 「脚本生成」区显示类名、保存路径、检查清单与代码预览，并提供「复制脚本」；W5-02 起新增
+    /// 「保存到 Assets/Editor/Generated」：写盘前必弹确认框（同名文件提示覆盖），由 <see cref="GeneratedScriptWriter"/>
+    /// 校验目录护栏（只允许该目录内形如 `{类名}.cs` 的文件）并落盘，成功后触发 `AssetDatabase.Refresh` 刷新编译，
+    /// 不自动执行生成的脚本。
     /// </summary>
     public class AIAssistantWindow : EditorWindow
     {
@@ -78,6 +81,9 @@ namespace UnityAiAssistant.Editor.UI
         private string _inputText = string.Empty;
         private string _outputText = string.Empty;
         private Vector2 _outputScroll;
+
+        /// <summary>W5-02 修正：窗口整体的纵向滚动位置（各区块总高度超过窗口时，可滚动窗口查看底部的「输出」区）。</summary>
+        private Vector2 _windowScroll;
         private bool _isSending;
         private bool _stopRequested;
         private CancellationTokenSource _requestCts;
@@ -101,7 +107,15 @@ namespace UnityAiAssistant.Editor.UI
         private string _reviewError;
 
         /// <summary>W4-01：审查输入区「预览带行号文本」折叠状态（默认收起，避免每次都占用窗口高度）。</summary>
+        /// <summary>W4-01：审查输入区「预览带行号文本」折叠状态。</summary>
         private bool _showReviewPreview;
+
+        /// <summary>
+        /// W5-02 修正：顶部使用说明是否展开（默认折叠）。
+        /// 原因：说明文本约 1,200 字符，在 440 宽的窗口里会折成几十行（高度 500px+），把下方「脚本生成」区
+        /// （含「保存到 Assets/Editor/Generated」按钮）挤出可见区域，导致看不到保存按钮；折叠后顶部只占一行。
+        /// </summary>
+        private bool _showHeaderHelp;
 
         /// <summary>W4-02：最近一次审查的解析结果（成功为结构化问题列表，失败为降级纯文本；供 W4-03 列表 UI 与定位使用）。</summary>
         private CodeReviewResult _lastReviewResult;
@@ -209,6 +223,10 @@ namespace UnityAiAssistant.Editor.UI
 
         private void OnGUI()
         {
+            // W5-02 修正：整个窗口套一层纵向滚动。此前各区块直接堆在窗口里，当「脚本生成」预览 / 审查结果较高时，
+            // 底部「输出」区会被 IMGUI 挤压到接近 0 高（看不到代码或只能看到一两行）；外层滚动保证每个区块都有完整高度。
+            _windowScroll = EditorGUILayout.BeginScrollView(_windowScroll);
+
             DrawHeader();
             DrawInputArea();
             DrawReviewInputArea();
@@ -216,6 +234,8 @@ namespace UnityAiAssistant.Editor.UI
             DrawGenerateResultArea();
             DrawReviewResultArea();
             DrawOutputArea();
+
+            EditorGUILayout.EndScrollView();
         }
 
         private void OnEnable()
@@ -446,6 +466,17 @@ namespace UnityAiAssistant.Editor.UI
         private void DrawHeader()
         {
             EditorGUILayout.LabelField("向大模型提问", EditorStyles.boldLabel);
+            // W5-02 修正：长说明默认折叠成一行，否则在窄窗口里会占据大半屏，把「脚本生成」区与保存按钮挤出可见范围。
+            EditorGUILayout.LabelField(
+                "流程：输入需求 → 点「生成脚本」→ 在「脚本生成」区点「保存到 Assets/Editor/Generated」→ 弹确认框 → 保存并刷新编译。",
+                EditorStyles.wordWrappedMiniLabel);
+            _showHeaderHelp = EditorGUILayout.Foldout(_showHeaderHelp, "使用说明（点击展开 / 收起）", true);
+            if (!_showHeaderHelp)
+            {
+                EditorGUILayout.Space(4f);
+                return;
+            }
+
             EditorGUILayout.HelpBox(
                 $"流式输出：回复逐块显示（逐字出现）。超过 {LLMClient.DefaultTimeoutSeconds} 秒没有收到新内容视为超时；" +
                 $"在输出任何内容前失败会自动重试最多 {LLMClient.DefaultMaxRetries} 次（已输出后不重试，避免重复）。\n" +
@@ -465,7 +496,8 @@ namespace UnityAiAssistant.Editor.UI
                 "脚本生成（W5-01）：在上方输入框写需求（如「批量给选中的物体加前缀」「创建常用文件夹」「检查缺失 Script 的物体」），" +
                 "点操作栏「生成脚本」——模型只输出一个完整 C# 文件（单个 public class、含 using 与 [MenuItem]、无占位符），" +
                 "窗口「脚本生成」区显示类名、建议保存路径 Assets/Editor/Generated/{类名}.cs、检查清单与代码预览并可「复制脚本」；" +
-                "当前只显示不保存（写盘、确认框与目录护栏在 W5-02）。\n" +
+                "保存脚本（W5-02）：点「保存到 Assets/Editor/Generated」会先弹确认框（同名文件提示将覆盖），" +
+                "只允许写入该目录、保存后触发 Unity 刷新编译，不会自动执行生成的脚本。\n" +
                 "Key 来源（环境变量 / 临时输入 / 仓库外本地配置）见左侧「设置…」；请求体与结果打印到 Console。",
                 MessageType.Info);
             EditorGUILayout.Space(4f);
@@ -598,7 +630,7 @@ namespace UnityAiAssistant.Editor.UI
                     }
                 }
 
-                // W5-01：按输入框需求生成一个完整的 Editor 工具脚本（只显示不保存，W5-02 才落盘）。
+                // W5-01：按输入框需求生成一个完整的 Editor 工具脚本（只生成并显示，保存由「脚本生成」区的按钮确认后落盘）。
                 using (new EditorGUI.DisabledScope(_isSending))
                 {
                     if (GUILayout.Button("生成脚本", GUILayout.Width(78f), GUILayout.Height(24f)))
@@ -1000,22 +1032,24 @@ namespace UnityAiAssistant.Editor.UI
         }
 
         /// <summary>
-        /// W5-01：脚本生成区——显示最近一次「生成脚本」的结果：
-        /// 五种状态：尚无结果 / 正在生成 / 解析失败（降级提示）/ 成功（类名 + 建议保存路径 + 检查清单 + 代码预览）/ 复制提示。
-        /// 成功时 HelpBox 显示类名、保存路径（`Assets/Editor/Generated/{类名}.cs`，注明当前不保存）与行数 / 字符数；
+        /// W5-01 / W5-02：脚本生成区——显示最近一次「生成脚本」的结果：
+        /// 五种状态：尚无结果 / 正在生成 / 解析失败（降级提示）/ 成功（类名 + 保存路径 + 检查清单 + 代码预览）/ 复制提示。
+        /// 成功时 HelpBox 显示类名、保存路径（`Assets/Editor/Generated/{类名}.cs`）与行数 / 字符数；
         /// 下方是 `✓ / ✗` 检查清单（using / UnityEngine / UnityEditor / [MenuItem] / 无占位符），
-        /// 「复制脚本」把提取出的代码写入剪贴板（1.5 秒内显示「已复制 ✓」），代码预览按行用等宽字体完整绘制（可滚动查看全部代码）。
-        /// 项目里已存在同名脚本时在 HelpBox 里追加提醒（保存与覆盖确认在 W5-02）。
+        /// 按钮行：「保存到 Assets/Editor/Generated」（W5-02：先弹确认框，同名文件提示覆盖，确认后写盘并刷新编译，不自动执行）
+        /// 与「复制脚本」（写入剪贴板，1.5 秒内显示「已复制 ✓」）；
+        /// 代码预览按行用等宽字体完整绘制（可滚动查看全部代码）。
+        /// 项目里已存在同名脚本时在 HelpBox 里追加提醒（保存时会再弹覆盖确认）。
         /// </summary>
         private void DrawGenerateResultArea()
         {
-            EditorGUILayout.LabelField("脚本生成（W5-01）", EditorStyles.boldLabel);
+            EditorGUILayout.LabelField("脚本生成（W5-01 生成 / W5-02 保存）", EditorStyles.boldLabel);
 
             if (_lastGeneratedScript == null)
             {
                 string hint = _isGenerating
                     ? "（正在生成脚本，完成后在此显示类名、保存路径、检查清单与代码预览…）"
-                    : "（尚无生成结果：在上方输入框写需求（如「批量给选中的物体加前缀」），点操作栏「生成脚本」；先只显示不保存）";
+                    : "（尚无生成结果：在上方输入框写需求（如「批量给选中的物体加前缀」），点操作栏「生成脚本」；生成后确认保存到 Assets/Editor/Generated）";
                 EditorGUILayout.LabelField(hint, EditorStyles.wordWrappedMiniLabel);
                 if (!string.IsNullOrEmpty(_lastGenerateStatus))
                 {
@@ -1057,15 +1091,27 @@ namespace UnityAiAssistant.Editor.UI
 
             using (new EditorGUILayout.HorizontalScope())
             {
+                // W5-02：保存到 Assets/Editor/Generated（先弹确认框；同名文件提示覆盖；不自动执行脚本）。
+                GUIContent saveContent = new GUIContent(
+                    "保存到 Assets/Editor/Generated",
+                    "点击后先弹确认框（同名文件提示覆盖），确认后才写入 Assets/Editor/Generated 并触发 Unity 刷新编译；不会自动执行脚本。");
+                if (GUILayout.Button(saveContent, GUILayout.Height(22f), GUILayout.Width(196f)))
+                {
+                    SaveGeneratedScript();
+                }
+
                 bool copied = _copiedGeneratedScript && EditorApplication.timeSinceStartup < _copiedGeneratedFlashUntil;
-                if (GUILayout.Button(copied ? "已复制 ✓" : "复制脚本", GUILayout.Height(22f), GUILayout.Width(96f)))
+                if (GUILayout.Button(copied ? "已复制 ✓" : "复制脚本", GUILayout.Height(22f), GUILayout.Width(88f)))
                 {
                     CopyGeneratedScript();
                 }
 
                 GUILayout.FlexibleSpace();
-                EditorGUILayout.LabelField("只显示不保存（保存与确认框在 W5-02）", EditorStyles.miniLabel);
             }
+
+            EditorGUILayout.LabelField(
+                "保存前会弹确认框；只允许写入 Assets/Editor/Generated，保存后刷新编译，不会自动执行生成的脚本。",
+                EditorStyles.wordWrappedMiniLabel);
 
             if (!string.IsNullOrEmpty(_lastGenerateStatus))
             {
@@ -1154,6 +1200,59 @@ namespace UnityAiAssistant.Editor.UI
             Repaint();
         }
 
+        /// <summary>
+        /// W5-02：把最近一次生成的脚本保存到 `Assets/Editor/Generated/{类名}.cs`（整个生成流程唯一的写盘点）。
+        /// 顺序固定为「护栏 → 确认 → 落盘 → 刷新」：
+        /// 1. <see cref="GeneratedScriptWriter.InspectTarget"/> 校验目标路径（只允许固定目录内的合法 `{类名}.cs`），
+        ///    越界直接拒绝并打 Warning，不弹确认框、不创建任何文件；
+        /// 2. 用 `EditorUtility.DisplayDialog` 弹确认框（新文件「保存」/ 同名文件「覆盖保存」并明确提示不可撤销）；
+        /// 3. 用户确认后 <see cref="GeneratedScriptWriter.TrySave"/> 写盘（UTF-8 无 BOM，目标已存在时必须显式允许覆盖）；
+        /// 4. 保存成功才调用 `AssetDatabase.Refresh()` 让 Unity 导入并编译；**不执行生成的脚本**，需用户从菜单手动运行。
+        /// 每一步结果都写到状态行与 Console，取消 / 拒绝 / 失败都不会改动磁盘。
+        /// </summary>
+        private void SaveGeneratedScript()
+        {
+            if (_lastGeneratedScript == null || !_lastGeneratedScript.IsSuccess)
+            {
+                return;
+            }
+
+            GeneratedScriptResult script = _lastGeneratedScript;
+            string projectRoot = GetProjectRoot();
+            if (!GeneratedScriptWriter.InspectTarget(projectRoot, script.SavePath, out string fullPath, out bool exists, out string error))
+            {
+                _lastGenerateStatus = "保存被拒绝：" + error;
+                Debug.LogWarning(GeneratedScriptWriter.FormatRefusedLog(script.SavePath, error));
+                Repaint();
+                return;
+            }
+
+            string message = GeneratedScriptWriter.FormatConfirmMessage(script, exists);
+            string okButton = GeneratedScriptWriter.FormatConfirmOkButton(exists);
+            if (!EditorUtility.DisplayDialog(GeneratedScriptWriter.ConfirmTitle, message, okButton, GeneratedScriptWriter.ConfirmCancelButton))
+            {
+                _lastGenerateStatus = GeneratedScriptWriter.FormatCancelledStatus(script.SavePath);
+                Debug.Log(GeneratedScriptWriter.FormatCancelledLog(script.SavePath));
+                Repaint();
+                return;
+            }
+
+            // 只有用户确认后才允许覆盖；若确认框期间文件被外部创建（exists 为 false），TrySave 会拒绝而不是静默覆盖。
+            if (!GeneratedScriptWriter.TrySave(projectRoot, script, exists, out fullPath, out error))
+            {
+                _lastGenerateStatus = "保存失败：" + error;
+                Debug.LogWarning(GeneratedScriptWriter.FormatSaveFailedLog(error));
+                Repaint();
+                return;
+            }
+
+            // 保存成功后刷新资源数据库，让 Unity 导入新脚本并触发编译（只刷新，不执行脚本）。
+            AssetDatabase.Refresh();
+            _lastGenerateStatus = GeneratedScriptWriter.FormatSavedStatus(script, script.SavePath);
+            Debug.Log(GeneratedScriptWriter.FormatSavedLog(script, script.SavePath));
+            Repaint();
+        }
+
         /// <summary>W5-01：点击「生成脚本」（不等待，结果由 <see cref="GenerateScriptAsync"/> 回写界面）；请求进行中忽略重复点击。</summary>
         private void GenerateScript()
         {
@@ -1172,7 +1271,8 @@ namespace UnityAiAssistant.Editor.UI
         /// → 成功后用 <see cref="GeneratedScriptParser.Parse"/> 提取代码、识别类名、计算建议保存路径与检查项：
         ///   成功：缓存结果，窗口「脚本生成」区显示类名 / 保存路径 / 检查清单 / 代码预览，输出区与 Console 给摘要；
         ///   失败：保留原始回复并标注「降级显示」，Console 打解析失败原因；
-        /// 取消 / 失败与普通发送一致（保留已输出内容、按钮恢复「发送」）。**不写任何文件**（W5-02 才落盘）。
+        /// 取消 / 失败与普通发送一致（保留已输出内容、按钮恢复「发送」）。**生成阶段不写任何文件**（保存由
+        /// <see cref="SaveGeneratedScript"/> 在用户点「保存到 Assets/Editor/Generated」并确认后完成）。
         /// </summary>
         private async Task GenerateScriptAsync()
         {
@@ -1212,7 +1312,7 @@ namespace UnityAiAssistant.Editor.UI
                 $"[生成] 使用脚本生成 System Prompt（{ScriptGenerationPrompt.System.Length:N0} 字符），" +
                 $"max_tokens={ScriptGenerationPrompt.MaxTokens}（避免完整脚本被截断）；" +
                 $"要求只输出一个 {ScriptGenerationPrompt.CodeFence} 代码块（单个 public class + using + [MenuItem] + 无占位符）；" +
-                $"建议保存目录 {ScriptGenerationPrompt.GeneratedFolder}（W5-01 只显示不保存）。\n");
+                $"建议保存目录 {ScriptGenerationPrompt.GeneratedFolder}（生成后先显示，点「保存到 Assets/Editor/Generated」确认后才写入）。\n");
             Repaint();
 
             bool receivedAnyDelta = false;
@@ -1343,9 +1443,13 @@ namespace UnityAiAssistant.Editor.UI
         {
             EditorGUILayout.LabelField("输出", EditorStyles.boldLabel);
 
-            using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox, GUILayout.ExpandHeight(true)))
+            // W5-02 修正：给输出区一个明确的、随窗口高度自适应的固定高度，不再依赖 ExpandHeight——
+            // 窗口内容总高超过窗口时 IMGUI 会把 ExpandHeight 压到很小，导致底部代码显示区几乎看不到全部代码。
+            // 外层窗口已可纵向滚动，所以输出区始终有足够高度（240~520px）；代码多时在输出区内部滚动。
+            float outputHeight = Mathf.Clamp(position.height * 0.45f, 240f, 520f);
+            using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
             {
-                _outputScroll = EditorGUILayout.BeginScrollView(_outputScroll, GUILayout.ExpandHeight(true));
+                _outputScroll = EditorGUILayout.BeginScrollView(_outputScroll, GUILayout.Height(outputHeight));
 
                 if (_outputSegments.Count == 0)
                 {
@@ -1372,10 +1476,47 @@ namespace UnityAiAssistant.Editor.UI
                             }
                         }
                     }
+
+                    // W5-02：滚动内容末尾的「已到最底部」提示——滚动到这里即表示下面没有更多输出 / 代码了。
+                    string bottomMarker = FormatOutputBottomMarker(_outputText);
+                    if (bottomMarker.Length > 0)
+                    {
+                        EditorGUILayout.LabelField(bottomMarker, EditorStyles.centeredGreyMiniLabel);
+                    }
                 }
 
                 EditorGUILayout.EndScrollView();
             }
+        }
+
+        /// <summary>
+        /// W5-02：输出区滚动内容末尾的「已到最底部」提示文案（纯逻辑，便于单测）：
+        /// 输出为空 / 仅空行时返回空串（不显示提示）；否则返回
+        /// `—— 已到最底部（输出共 N 行 / M 字符）——`，N 为去掉末尾换行后的行数，M 为原始输出字符数。
+        /// </summary>
+        internal static string FormatOutputBottomMarker(string outputText)
+        {
+            if (string.IsNullOrEmpty(outputText))
+            {
+                return string.Empty;
+            }
+
+            string normalized = outputText.Replace("\r\n", "\n").Replace('\r', '\n').TrimEnd('\n');
+            if (normalized.Length == 0)
+            {
+                return string.Empty;
+            }
+
+            int lines = 1;
+            for (int i = 0; i < normalized.Length; i++)
+            {
+                if (normalized[i] == '\n')
+                {
+                    lines++;
+                }
+            }
+
+            return $"—— 已到最底部（输出共 {lines:N0} 行 / {outputText.Length:N0} 字符）——";
         }
 
         /// <summary>
