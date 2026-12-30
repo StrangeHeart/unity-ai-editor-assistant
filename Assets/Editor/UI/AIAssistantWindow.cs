@@ -38,6 +38,11 @@ namespace UnityAiAssistant.Editor.UI
     /// （`review-report-yyyyMMdd-HHmmss.md` 并同步刷新 `review-report.md`），「复制报告」/「复制问题清单」把
     /// Markdown 写入剪贴板；文案与拼装由 <see cref="ReviewReportBuilder"/> 纯函数生成，落盘由
     /// <see cref="ReviewReportWriter"/> 负责，导出成功 / 失败在窗口状态行与 Console 给出结果。
+    /// W5-01 起新增「脚本生成」：输入框填写需求后点操作栏「生成脚本」，用脚本生成专用 Prompt
+    /// （<see cref="ScriptGenerationPrompt.System"/>）流式请求模型，要求只输出一个完整 C# 文件；
+    /// 回复由 <see cref="GeneratedScriptParser"/> 提取代码、识别类名并计算建议保存路径
+    /// （`Assets/Editor/Generated/{类名}.cs`）与检查清单（using / [MenuItem] / 占位符），
+    /// 「脚本生成」区显示类名、保存路径、检查清单与代码预览，并提供「复制脚本」；**只显示不保存**，写盘与确认框在 W5-02。
     /// </summary>
     public class AIAssistantWindow : EditorWindow
     {
@@ -141,6 +146,24 @@ namespace UnityAiAssistant.Editor.UI
         private const int CopiedExportReport = 1;
         private const int CopiedExportIssueList = 2;
 
+        /// <summary>W5-01：最近一次「生成脚本」的解析结果（成功含类名 / 保存路径 / 检查项 / 代码；失败保留原因与原始回复）。</summary>
+        private GeneratedScriptResult _lastGeneratedScript;
+
+        /// <summary>W5-01：是否正在执行脚本生成请求（结果区显示「正在生成…」而不是「尚无生成结果」）。</summary>
+        private bool _isGenerating;
+
+        /// <summary>W5-01：生成代码预览的滚动位置（新一次生成 / 清空时回到顶部）。</summary>
+        private Vector2 _generatedCodeScroll;
+
+        /// <summary>W5-01：脚本生成区的状态提示（复制成功 / 输入为空等；新一次生成 / 清空时清掉）。</summary>
+        private string _lastGenerateStatus;
+
+        /// <summary>W5-01：刚点击「复制脚本」后按钮短暂显示「已复制 ✓」的标记与截止时间。</summary>
+        private bool _copiedGeneratedScript;
+
+        /// <summary>W5-01：「已复制 ✓」提示的截止时间（EditorApplication.timeSinceStartup 秒）。</summary>
+        private double _copiedGeneratedFlashUntil;
+
         /// <summary>「点击停止 → 请求真正结束」的计时器，仅用于 Console 日志验证 1 秒内结束。</summary>
         private System.Diagnostics.Stopwatch _stopStopwatch;
 
@@ -177,9 +200,9 @@ namespace UnityAiAssistant.Editor.UI
         internal static AIAssistantWindow OpenWindow()
         {
             AIAssistantWindow window = GetWindow<AIAssistantWindow>(WindowTitle);
-            // W4-01 起窗口多了「审查输入」区、W4-03 起又多了「审查结果」列表、W4-05 起再多了报告导出按钮行，
-            // 最小高度相应调高，避免输出区被挤得只剩一条缝。
-            window.minSize = new Vector2(440f, 580f);
+            // W4-01 起窗口多了「审查输入」区、W4-03 起多了「审查结果」列表、W4-05 起多了报告导出按钮行、
+            // W5-01 起又多了「脚本生成」结果区（保存路径 + 检查清单 + 代码预览），最小高度相应调高，避免输出区被挤得只剩一条缝。
+            window.minSize = new Vector2(440f, 640f);
             window.Show();
             return window;
         }
@@ -190,6 +213,7 @@ namespace UnityAiAssistant.Editor.UI
             DrawInputArea();
             DrawReviewInputArea();
             DrawActionBar();
+            DrawGenerateResultArea();
             DrawReviewResultArea();
             DrawOutputArea();
         }
@@ -438,6 +462,10 @@ namespace UnityAiAssistant.Editor.UI
                 "报告导出（W4-05）：审查结果下方「导出报告 (.md)」把问题清单 + 修复前后对比写入项目根目录" +
                 "（review-report-时间戳.md 并同步刷新 review-report.md）；「复制报告」/「复制问题清单」把 Markdown 写入剪贴板" +
                 "（「修复后」是模型建议方向，需人工核对后再改代码）。\n" +
+                "脚本生成（W5-01）：在上方输入框写需求（如「批量给选中的物体加前缀」「创建常用文件夹」「检查缺失 Script 的物体」），" +
+                "点操作栏「生成脚本」——模型只输出一个完整 C# 文件（单个 public class、含 using 与 [MenuItem]、无占位符），" +
+                "窗口「脚本生成」区显示类名、建议保存路径 Assets/Editor/Generated/{类名}.cs、检查清单与代码预览并可「复制脚本」；" +
+                "当前只显示不保存（写盘、确认框与目录护栏在 W5-02）。\n" +
                 "Key 来源（环境变量 / 临时输入 / 仓库外本地配置）见左侧「设置…」；请求体与结果打印到 Console。",
                 MessageType.Info);
             EditorGUILayout.Space(4f);
@@ -556,7 +584,7 @@ namespace UnityAiAssistant.Editor.UI
         {
             using (new EditorGUILayout.HorizontalScope())
             {
-                if (GUILayout.Button("设置…", GUILayout.Width(70f), GUILayout.Height(24f)))
+                if (GUILayout.Button("设置…", GUILayout.Width(64f), GUILayout.Height(24f)))
                 {
                     AIAssistantSettingsWindow.Open();
                 }
@@ -564,9 +592,18 @@ namespace UnityAiAssistant.Editor.UI
                 // W4-02：读取选中 .cs 全文并发起审查请求（审查专用 Prompt，结果解析为 JSON 问题列表，失败降级纯文本）。
                 using (new EditorGUI.DisabledScope(_isSending))
                 {
-                    if (GUILayout.Button("审查选中脚本", GUILayout.Width(100f), GUILayout.Height(24f)))
+                    if (GUILayout.Button("审查选中脚本", GUILayout.Width(96f), GUILayout.Height(24f)))
                     {
                         ReviewSelectedScript();
+                    }
+                }
+
+                // W5-01：按输入框需求生成一个完整的 Editor 工具脚本（只显示不保存，W5-02 才落盘）。
+                using (new EditorGUI.DisabledScope(_isSending))
+                {
+                    if (GUILayout.Button("生成脚本", GUILayout.Width(78f), GUILayout.Height(24f)))
+                    {
+                        GenerateScript();
                     }
                 }
 
@@ -580,7 +617,7 @@ namespace UnityAiAssistant.Editor.UI
 
                 using (new EditorGUI.DisabledScope(!primary.Enabled))
                 {
-                    if (GUILayout.Button(primary.Label, GUILayout.Width(90f), GUILayout.Height(24f)))
+                    if (GUILayout.Button(primary.Label, GUILayout.Width(84f), GUILayout.Height(24f)))
                     {
                         if (primary.Action == PrimaryButtonAction.Stop)
                         {
@@ -595,7 +632,7 @@ namespace UnityAiAssistant.Editor.UI
 
                 using (new EditorGUI.DisabledScope(_isSending))
                 {
-                    if (GUILayout.Button("清空", GUILayout.Width(80f), GUILayout.Height(24f)))
+                    if (GUILayout.Button("清空", GUILayout.Width(70f), GUILayout.Height(24f)))
                     {
                         Clear();
                     }
@@ -962,6 +999,329 @@ namespace UnityAiAssistant.Editor.UI
             }
         }
 
+        /// <summary>
+        /// W5-01：脚本生成区——显示最近一次「生成脚本」的结果：
+        /// 五种状态：尚无结果 / 正在生成 / 解析失败（降级提示）/ 成功（类名 + 建议保存路径 + 检查清单 + 代码预览）/ 复制提示。
+        /// 成功时 HelpBox 显示类名、保存路径（`Assets/Editor/Generated/{类名}.cs`，注明当前不保存）与行数 / 字符数；
+        /// 下方是 `✓ / ✗` 检查清单（using / UnityEngine / UnityEditor / [MenuItem] / 无占位符），
+        /// 「复制脚本」把提取出的代码写入剪贴板（1.5 秒内显示「已复制 ✓」），代码预览按行用等宽字体完整绘制（可滚动查看全部代码）。
+        /// 项目里已存在同名脚本时在 HelpBox 里追加提醒（保存与覆盖确认在 W5-02）。
+        /// </summary>
+        private void DrawGenerateResultArea()
+        {
+            EditorGUILayout.LabelField("脚本生成（W5-01）", EditorStyles.boldLabel);
+
+            if (_lastGeneratedScript == null)
+            {
+                string hint = _isGenerating
+                    ? "（正在生成脚本，完成后在此显示类名、保存路径、检查清单与代码预览…）"
+                    : "（尚无生成结果：在上方输入框写需求（如「批量给选中的物体加前缀」），点操作栏「生成脚本」；先只显示不保存）";
+                EditorGUILayout.LabelField(hint, EditorStyles.wordWrappedMiniLabel);
+                if (!string.IsNullOrEmpty(_lastGenerateStatus))
+                {
+                    EditorGUILayout.LabelField(_lastGenerateStatus, EditorStyles.wordWrappedMiniLabel);
+                }
+
+                EditorGUILayout.Space(4f);
+                return;
+            }
+
+            if (!_lastGeneratedScript.IsSuccess)
+            {
+                EditorGUILayout.HelpBox(
+                    $"脚本解析失败（{_lastGeneratedScript.Error}），原始回复已保留在下方输出区；可重试或手动检查。",
+                    MessageType.Warning);
+                if (!string.IsNullOrEmpty(_lastGenerateStatus))
+                {
+                    EditorGUILayout.LabelField(_lastGenerateStatus, EditorStyles.wordWrappedMiniLabel);
+                }
+
+                EditorGUILayout.Space(4f);
+                return;
+            }
+
+            GeneratedScriptResult script = _lastGeneratedScript;
+            string existingNote = GeneratedScriptParser.FormatExistingFileNote(
+                script.SavePath,
+                HasExistingGeneratedFile(script.SavePath));
+            string summary = GeneratedScriptParser.FormatSummary(script);
+            if (existingNote.Length > 0)
+            {
+                summary += "\n" + existingNote;
+            }
+
+            EditorGUILayout.HelpBox(
+                summary,
+                script.PassesChecks && existingNote.Length == 0 ? MessageType.Info : MessageType.Warning);
+            EditorGUILayout.LabelField(GeneratedScriptParser.FormatChecklist(script), EditorStyles.wordWrappedMiniLabel);
+
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                bool copied = _copiedGeneratedScript && EditorApplication.timeSinceStartup < _copiedGeneratedFlashUntil;
+                if (GUILayout.Button(copied ? "已复制 ✓" : "复制脚本", GUILayout.Height(22f), GUILayout.Width(96f)))
+                {
+                    CopyGeneratedScript();
+                }
+
+                GUILayout.FlexibleSpace();
+                EditorGUILayout.LabelField("只显示不保存（保存与确认框在 W5-02）", EditorStyles.miniLabel);
+            }
+
+            if (!string.IsNullOrEmpty(_lastGenerateStatus))
+            {
+                EditorGUILayout.LabelField(_lastGenerateStatus, EditorStyles.wordWrappedMiniLabel);
+            }
+
+            // 代码预览（W5-01 修正）：等宽字体按行绘制——每行高度由 IMGUI 按实际可用宽度自动计算，
+            // 不再用「整段文字 + 预先估算的固定高度」画一个 Label（那样在窄窗口 / 中文折行时会低估高度，末尾几行被裁掉且滚不到）。
+            // 外层 ScrollView 高度随窗口高度自适应（最高约半窗），内容多时可滚动查看全部代码；Tab 只按 4 空格显示，复制仍是原文。
+            GUIStyle codeStyle = GetCodeStyle();
+            string displayCode = script.Code.Replace("\t", "    ");
+            string[] displayLines = displayCode.Split('\n');
+            float estimateWidth = Mathf.Max(120f, EditorGUIUtility.currentViewWidth - 132f);
+            float contentHeight = EstimateCodePreviewHeight(codeStyle, displayLines, estimateWidth);
+            float maxPreviewHeight = Mathf.Max(300f, position.height * 0.55f);
+            float previewHeight = Mathf.Clamp(contentHeight, 140f, maxPreviewHeight);
+            using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
+            {
+                _generatedCodeScroll = EditorGUILayout.BeginScrollView(_generatedCodeScroll, GUILayout.Height(previewHeight));
+                for (int i = 0; i < displayLines.Length; i++)
+                {
+                    string line = displayLines[i].Length == 0 ? " " : displayLines[i];
+                    GUILayout.Label(line, codeStyle);
+                }
+                EditorGUILayout.EndScrollView();
+            }
+
+            EditorGUILayout.LabelField(
+                $"共 {script.LineCount} 行：上方预览区已完整绘制全部代码（可滚动查看），点「复制脚本」得到同样完整的代码。",
+                EditorStyles.wordWrappedMiniLabel);
+
+            EditorGUILayout.Space(4f);
+        }
+
+        /// <summary>W5-01：估算代码预览内容高度（只用于决定预览滚动区高度，实际绘制按行自动撑开，不会裁掉末尾）。</summary>
+        private static float EstimateCodePreviewHeight(GUIStyle style, string[] lines, float width)
+        {
+            float height = 12f;
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string line = lines[i].Length == 0 ? " " : lines[i];
+                height += style.CalcHeight(new GUIContent(line), width) + style.margin.vertical;
+            }
+
+            return height;
+        }
+
+        /// <summary>
+        /// W5-01：检查建议保存路径在项目里是否已有同名文件（只读判断，不写文件）；
+        /// 路径为空 / 读取失败一律按「不存在」处理，不影响显示。
+        /// </summary>
+        private static bool HasExistingGeneratedFile(string savePath)
+        {
+            if (string.IsNullOrEmpty(savePath))
+            {
+                return false;
+            }
+
+            try
+            {
+                string fullPath = Path.Combine(GetProjectRoot(), savePath.Replace('/', Path.DirectorySeparatorChar));
+                return File.Exists(fullPath);
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// W5-01：把提取出的生成脚本代码写入剪贴板（不含 ``` 围栏），按钮短暂显示「已复制 ✓」，
+        /// 状态行与 Console 给出类名与字符数。
+        /// </summary>
+        private void CopyGeneratedScript()
+        {
+            if (_lastGeneratedScript == null || !_lastGeneratedScript.IsSuccess || _lastGeneratedScript.Code.Length == 0)
+            {
+                return;
+            }
+
+            EditorGUIUtility.systemCopyBuffer = _lastGeneratedScript.Code;
+            _copiedGeneratedScript = true;
+            _copiedGeneratedFlashUntil = EditorApplication.timeSinceStartup + 1.5;
+            _lastGenerateStatus = GeneratedScriptParser.FormatCopyStatus(_lastGeneratedScript);
+            Debug.Log(GeneratedScriptParser.FormatCopyScriptLog(_lastGeneratedScript));
+            Repaint();
+        }
+
+        /// <summary>W5-01：点击「生成脚本」（不等待，结果由 <see cref="GenerateScriptAsync"/> 回写界面）；请求进行中忽略重复点击。</summary>
+        private void GenerateScript()
+        {
+            if (_isSending)
+            {
+                return;
+            }
+
+            _ = GenerateScriptAsync();
+        }
+
+        /// <summary>
+        /// W5-01：自然语言生成 Editor 脚本的主链路：
+        /// 取输入框需求（为空只提示不发请求）→ 清掉上一次生成结果 → 读配置 → 拼生成 user message
+        /// → 用脚本生成专用 System Prompt（<see cref="ScriptGenerationPrompt.System"/>）流式请求 LLMClient（原始回复实时显示）
+        /// → 成功后用 <see cref="GeneratedScriptParser.Parse"/> 提取代码、识别类名、计算建议保存路径与检查项：
+        ///   成功：缓存结果，窗口「脚本生成」区显示类名 / 保存路径 / 检查清单 / 代码预览，输出区与 Console 给摘要；
+        ///   失败：保留原始回复并标注「降级显示」，Console 打解析失败原因；
+        /// 取消 / 失败与普通发送一致（保留已输出内容、按钮恢复「发送」）。**不写任何文件**（W5-02 才落盘）。
+        /// </summary>
+        private async Task GenerateScriptAsync()
+        {
+            string requirement = _inputText.Trim();
+            if (requirement.Length == 0)
+            {
+                _lastGenerateStatus = GeneratedScriptParser.FormatEmptyRequirementStatus();
+                Debug.LogWarning(GeneratedScriptParser.FormatEmptyRequirementLog());
+                Repaint();
+                return;
+            }
+
+            // 新一次生成开始（含配置校验失败）先清掉上一次的脚本 / 状态，避免旧结果残留造成误解。
+            ResetGeneratedScriptState();
+
+            LLMConfig config = LLMConfig.Load();
+            if (!config.IsValid)
+            {
+                _lastGenerateStatus = $"生成失败：{config.ValidationError}";
+                AppendOutput($"> [生成脚本] {requirement}\n[配置错误] {config.ValidationError}\n\n");
+                return;
+            }
+
+            string userMessage = ScriptGenerationPrompt.BuildUserMessage(requirement);
+
+            _isSending = true;
+            _isGenerating = true;
+            _stopRequested = false;
+            _stopStopwatch = null;
+            _requestCts = new CancellationTokenSource();
+
+            // 验收依据：先打印生成请求日志（需求 / Prompt / user message 字符数与 token 粗估）。
+            Debug.Log(GeneratedScriptParser.FormatGenerateRequestLog(requirement, userMessage));
+
+            AppendOutput($"> [生成脚本] {requirement}\n");
+            AppendOutput(
+                $"[生成] 使用脚本生成 System Prompt（{ScriptGenerationPrompt.System.Length:N0} 字符），" +
+                $"max_tokens={ScriptGenerationPrompt.MaxTokens}（避免完整脚本被截断）；" +
+                $"要求只输出一个 {ScriptGenerationPrompt.CodeFence} 代码块（单个 public class + using + [MenuItem] + 无占位符）；" +
+                $"建议保存目录 {ScriptGenerationPrompt.GeneratedFolder}（W5-01 只显示不保存）。\n");
+            Repaint();
+
+            bool receivedAnyDelta = false;
+            int receivedChars = 0;
+
+            try
+            {
+                LLMClient client = new LLMClient(config);
+                LLMResult result = await client.SendChatStreamAsync(
+                    userMessage,
+                    delta =>
+                    {
+                        if (this == null)
+                        {
+                            return; // 窗口在等待期间被关闭
+                        }
+
+                        receivedAnyDelta = true;
+                        receivedChars += delta.Length;
+                        AppendOutput(delta);
+                    },
+                    _requestCts.Token,
+                    ScriptGenerationPrompt.System,
+                    ScriptGenerationPrompt.MaxTokens);
+
+                if (this == null)
+                {
+                    return; // 窗口在等待期间被关闭
+                }
+
+                string separator = receivedAnyDelta ? "\n" : string.Empty;
+
+                if (result.IsSuccess)
+                {
+                    // W5-01 验收依据：模型只输出的代码块能提取出类名与保存路径，并给出 using / MenuItem / 占位符检查。
+                    // W5-01 修正：finish_reason = "length" 说明回复达到 max_tokens 被截断，按解析失败处理（不展示 / 复制半截脚本）。
+                    bool truncated = string.Equals(result.FinishReason, "length", StringComparison.OrdinalIgnoreCase);
+                    GeneratedScriptResult generated = GeneratedScriptParser.Parse(result.Content, truncated);
+                    _lastGeneratedScript = generated;
+                    if (generated.IsSuccess)
+                    {
+                        Debug.Log(GeneratedScriptParser.FormatParseLog(generated));
+                    }
+                    else
+                    {
+                        Debug.LogWarning(GeneratedScriptParser.FormatFallbackLog(generated));
+                    }
+
+                    AppendOutput($"{separator}{GeneratedScriptParser.FormatOutputNotice(generated)}\n");
+                    AppendOutput(
+                        $"（tokens: prompt={result.PromptTokens}, completion={result.CompletionTokens}, total={result.TotalTokens}, finish_reason={result.FinishReason}）\n\n");
+                }
+                else if (result.Kind == LLMResult.ErrorKind.Cancelled)
+                {
+                    AppendOutput($"{separator}[已停止] {FormatStoppedMessage(receivedChars)}\n\n");
+                }
+                else
+                {
+                    // 重试过才标注尝试次数，避免首次失败时输出显得啰嗦。
+                    string attemptsText = result.Attempts > 1 ? $"（共尝试 {result.Attempts} 次）" : string.Empty;
+                    AppendOutput($"{separator}[请求失败] {result.ErrorMessage}{attemptsText}\n\n");
+                }
+            }
+            catch (Exception ex)
+            {
+                // LLMClient 已把网络/解析问题转成 LLMResult；这里兜底处理未预期异常，避免静默丢失。
+                Debug.LogError($"[AI 助手] 生成脚本时发生未预期异常：{ex}");
+                if (this != null)
+                {
+                    string separator = receivedAnyDelta ? "\n" : string.Empty;
+                    AppendOutput($"{separator}[请求失败] 未预期异常：{ex.Message}\n\n");
+                }
+            }
+            finally
+            {
+                bool stopRequestedByUser = _stopRequested;
+                long stopElapsedMilliseconds = _stopStopwatch != null ? _stopStopwatch.ElapsedMilliseconds : 0;
+
+                CancellationTokenSource cts = _requestCts;
+                _requestCts = null;
+                _isSending = false;
+                _isGenerating = false;
+                _stopRequested = false;
+                _stopStopwatch = null;
+                cts?.Dispose();
+
+                if (stopRequestedByUser)
+                {
+                    Debug.Log(
+                        $"[AI 助手] 生成请求已停止：点击停止到结束耗时 {stopElapsedMilliseconds} ms，已保留 {receivedChars} 字符，按钮已恢复为「发送」。");
+                }
+
+                if (this != null)
+                {
+                    Repaint();
+                }
+            }
+        }
+
+        /// <summary>W5-01：清空脚本生成相关缓存（结果、滚动、状态提示、复制提示），供新一次生成与「清空」复用。</summary>
+        private void ResetGeneratedScriptState()
+        {
+            _lastGeneratedScript = null;
+            _generatedCodeScroll = Vector2.zero;
+            _lastGenerateStatus = null;
+            _copiedGeneratedScript = false;
+            _copiedGeneratedFlashUntil = 0;
+        }
+
         /// <summary>W4-03：清空审查结果相关缓存（问题列表、滚动、定位提示、复制提示），供新一次审查与「清空」复用。</summary>
         private void ResetReviewResultState()
         {
@@ -1056,11 +1416,15 @@ namespace UnityAiAssistant.Editor.UI
                 }
                 else
                 {
-                    // Tab 按 4 个空格显示（复制仍保持原文，仅展示对齐）；长行折行显示，按略窄于实际宽度估算高度避免裁掉末行。
+                    // W5-01 修正：按行绘制等宽文本，每行高度由 IMGUI 在当前可用宽度下自动计算（Tab 按 4 空格显示，复制仍保持原文）；
+                    // 整段 LabelField + 预先估算的固定高度在中文折行 / 窄窗口时会低估高度，把末尾几行裁掉。
                     string displayCode = code.Replace("\t", "    ");
-                    float availableWidth = Mathf.Max(120f, EditorGUIUtility.currentViewWidth - 96f);
-                    float codeHeight = codeStyle.CalcHeight(new GUIContent(displayCode), availableWidth) + 10f;
-                    EditorGUILayout.LabelField(displayCode, codeStyle, GUILayout.Height(codeHeight));
+                    string[] displayLines = displayCode.Split('\n');
+                    for (int i = 0; i < displayLines.Length; i++)
+                    {
+                        string line = displayLines[i].Length == 0 ? " " : displayLines[i];
+                        GUILayout.Label(line, codeStyle);
+                    }
                 }
             }
         }
@@ -1143,8 +1507,8 @@ namespace UnityAiAssistant.Editor.UI
         }
 
         /// <summary>
-        /// W3-05 / W4-03 / W4-05：等「已复制 ✓」提示过期（1.5 秒）后清除状态并重绘一次，恢复按钮文案为「复制代码」/「复制」/「复制报告」/「复制问题清单」。
-        /// 同时处理代码块复制、问题复制、报告 / 问题清单复制三套提示。
+        /// W3-05 / W4-03 / W4-05 / W5-01：等「已复制 ✓」提示过期（1.5 秒）后清除状态并重绘一次，恢复对应按钮文案。
+        /// 同时处理代码块复制、问题复制、报告 / 问题清单复制与生成脚本复制四套提示。
         /// </summary>
         private void OnEditorUpdate()
         {
@@ -1169,6 +1533,13 @@ namespace UnityAiAssistant.Editor.UI
             {
                 _copiedExportKind = CopiedExportNone;
                 _copiedExportFlashUntil = 0;
+                needsRepaint = true;
+            }
+
+            if (_copiedGeneratedScript && now >= _copiedGeneratedFlashUntil)
+            {
+                _copiedGeneratedScript = false;
+                _copiedGeneratedFlashUntil = 0;
                 needsRepaint = true;
             }
 
@@ -1543,7 +1914,7 @@ namespace UnityAiAssistant.Editor.UI
             Repaint();
         }
 
-        /// <summary>清空输入与输出区域（含代码块分段、复制提示状态、最近一次审查结果与问题列表/定位提示）。</summary>
+        /// <summary>清空输入与输出区域（含代码块分段、复制提示状态、最近一次审查结果与问题列表 / 定位提示、生成脚本结果）。</summary>
         private void Clear()
         {
             _inputText = string.Empty;
@@ -1551,6 +1922,7 @@ namespace UnityAiAssistant.Editor.UI
             _outputSegments = new List<CodeBlockParser.OutputSegment>();
             _copiedCodeIndex = -1;
             _copiedFlashUntil = 0;
+            ResetGeneratedScriptState();
             ResetReviewResultState();
             _outputScroll = Vector2.zero;
             GUI.FocusControl(null);

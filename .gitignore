@@ -74,3 +74,7 @@ secrets/
 
 # 审查报告导出产物（W4-05：写到项目根目录，属于导出文件，不入库）
 /review-report*.md
+
+# 生成脚本输出目录（W5-01：模型生成的脚本由 W5-02 起写入此处，属于本机产出，不入库）
+/Assets/Editor/Generated/
+/Assets/Editor/Generated.meta

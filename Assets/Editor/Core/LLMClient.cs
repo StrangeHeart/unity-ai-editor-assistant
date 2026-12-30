@@ -175,11 +175,20 @@ namespace UnityAiAssistant.Editor.Core
         /// <param name="onDelta">增量文本回调（可为 null，仅收集最终文本）。</param>
         /// <param name="cancellationToken">用于取消请求（含重试等待与空闲等待）。</param>
         /// <param name="systemPrompt">可选 System Prompt（W3-03）；为 null 或空白时请求体只有 user 消息。</param>
-        public async Task<LLMResult> SendChatStreamAsync(string prompt, Action<string> onDelta, CancellationToken cancellationToken = default, string systemPrompt = null)
+        /// <param name="maxTokens">
+        /// 本次请求的 max_tokens（默认 <see cref="DefaultMaxTokens"/>）。W5-01 修正：生成完整脚本容易超过 1024 tokens，
+        /// 调用方可传入更大的值，避免回复在代码中间被截断（finish_reason = "length"）。
+        /// </param>
+        public async Task<LLMResult> SendChatStreamAsync(string prompt, Action<string> onDelta, CancellationToken cancellationToken = default, string systemPrompt = null, int maxTokens = DefaultMaxTokens)
         {
             if (string.IsNullOrWhiteSpace(prompt))
             {
                 throw new ArgumentException("prompt 不能为空。", nameof(prompt));
+            }
+
+            if (maxTokens <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(maxTokens), "max_tokens 必须大于 0。");
             }
 
             if (!_config.IsValid)
@@ -192,9 +201,9 @@ namespace UnityAiAssistant.Editor.Core
                 return LLMResult.Failure(LLMResult.ErrorKind.Cancelled, "请求已取消。");
             }
 
-            string requestJson = BuildRequestBody(_config.Model, prompt, DefaultMaxTokens, stream: true, systemPrompt: systemPrompt);
+            string requestJson = BuildRequestBody(_config.Model, prompt, maxTokens, stream: true, systemPrompt: systemPrompt);
             string url = _config.ChatCompletionsUrl;
-            Debug.Log($"{LogPrefix} POST {url}（流式，{DescribeSystemPrompt(systemPrompt)}）\n请求体: {requestJson}");
+            Debug.Log($"{LogPrefix} POST {url}（流式，max_tokens={maxTokens}，{DescribeSystemPrompt(systemPrompt)}）\n请求体: {requestJson}");
 
             int totalAttempts = _maxRetries + 1;
             LLMResult lastResult = null;
@@ -406,8 +415,8 @@ namespace UnityAiAssistant.Editor.Core
 
                 Debug.Log(
                     $"{LogPrefix} 流式请求成功：prompt_tokens={handler.PromptTokens}，completion_tokens={handler.CompletionTokens}，" +
-                    $"total_tokens={handler.TotalTokens}，增量块={deltaCount}，共 {content.Length} 字符");
-                return LLMResult.Success(content, handler.PromptTokens, handler.CompletionTokens, handler.TotalTokens, handler.RawText);
+                    $"total_tokens={handler.TotalTokens}，finish_reason={handler.FinishReason}，增量块={deltaCount}，共 {content.Length} 字符");
+                return LLMResult.Success(content, handler.PromptTokens, handler.CompletionTokens, handler.TotalTokens, handler.RawText, finishReason: handler.FinishReason);
             }
 
             if (request.result == UnityWebRequest.Result.ProtocolError)
@@ -732,7 +741,7 @@ namespace UnityAiAssistant.Editor.Core
             int promptTokens = usage != null ? usage.prompt_tokens : 0;
             int completionTokens = usage != null ? usage.completion_tokens : 0;
             int totalTokens = usage != null ? usage.total_tokens : 0;
-            return LLMResult.Success(content, promptTokens, completionTokens, totalTokens, responseBody);
+            return LLMResult.Success(content, promptTokens, completionTokens, totalTokens, responseBody, finishReason: response.choices[0].finish_reason);
         }
 
         /// <summary>从错误响应体里取 error.message（如 401 的 "Authentication Fails"）；不是 JSON 时返回 null。</summary>
@@ -789,6 +798,7 @@ namespace UnityAiAssistant.Editor.Core
         private sealed class Choice
         {
             public ChatMessage message = null;
+            public string finish_reason = string.Empty;
         }
 
         [Serializable]

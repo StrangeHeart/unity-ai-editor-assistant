@@ -32,6 +32,13 @@ namespace UnityAiAssistant.Editor.Core
         public string ErrorMessage { get; private set; }
         public long StatusCode { get; private set; }
         public string RawBody { get; private set; }
+
+        /// <summary>
+        /// 模型返回的 finish_reason（如 "stop"、"length"）；未收到或未知时为空字符串。
+        /// W5-01 修正：生成脚本请求用它判断是否因 max_tokens 被截断（"length"）。
+        /// </summary>
+        public string FinishReason { get; private set; }
+
         public int PromptTokens { get; private set; }
         public int CompletionTokens { get; private set; }
         public int TotalTokens { get; private set; }
@@ -44,7 +51,7 @@ namespace UnityAiAssistant.Editor.Core
         }
 
         /// <summary>构造成功结果。</summary>
-        public static LLMResult Success(string content, int promptTokens, int completionTokens, int totalTokens, string rawBody, int attempts = 1)
+        public static LLMResult Success(string content, int promptTokens, int completionTokens, int totalTokens, string rawBody, int attempts = 1, string finishReason = null)
         {
             return new LLMResult
             {
@@ -53,6 +60,7 @@ namespace UnityAiAssistant.Editor.Core
                 Content = content ?? string.Empty,
                 ErrorMessage = string.Empty,
                 RawBody = rawBody ?? string.Empty,
+                FinishReason = finishReason ?? string.Empty,
                 PromptTokens = promptTokens,
                 CompletionTokens = completionTokens,
                 TotalTokens = totalTokens,
@@ -71,6 +79,7 @@ namespace UnityAiAssistant.Editor.Core
                 ErrorMessage = errorMessage ?? "未知错误",
                 StatusCode = statusCode,
                 RawBody = rawBody ?? string.Empty,
+                FinishReason = string.Empty,
                 Attempts = attempts
             };
         }
@@ -101,6 +110,7 @@ namespace UnityAiAssistant.Editor.Core
                 ErrorMessage = ErrorMessage,
                 StatusCode = StatusCode,
                 RawBody = RawBody,
+                FinishReason = FinishReason,
                 PromptTokens = PromptTokens,
                 CompletionTokens = CompletionTokens,
                 TotalTokens = TotalTokens,
