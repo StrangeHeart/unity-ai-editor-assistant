@@ -1,7 +1,7 @@
-# AGENTS.md — 项目约定 v0.7
+# AGENTS.md — 项目约定 v0.8
 
 > 任何 AI（Cursor / Copilot / 其他助手）在本仓库写代码前**先读本文件**。人也要照它 review。
-> 上次更新：2026-12-30（v0.7：W5-03 工具 Schema 与 `tool_calls` 解析——测试 361 → 411；已知坑补充「`tools` 字段拼接与响应 DTO 分离」「`tools.json` 与代码同步」「W5-03 只选择不执行」）。
+> 上次更新：2026-12-30（v0.8：W5-04 本地工具执行器与多轮回调——测试 411 → 469；已知坑补充「`ToolExecutor` 是唯一改场景入口 + 每调用一个 Undo 组」「多轮工具循环与确认框」「`affected` 与 `tool_call_id` 配对」）。
 
 ## 1. 项目是什么
 
@@ -18,7 +18,7 @@
 | 程序集 | 仅 Editor 侧（`Assets/Editor/` → `Assembly-CSharp-Editor`）；**不涉及热更**（无 HybridCLR / YooAsset），不引入第三方 DLL，除非先讨论并说明理由 |
 | 命名空间 | 根 `UnityAiAssistant`，按层：`UnityAiAssistant.Editor.Core` / `.Tools` / `.UI` |
 | AI 编码工具 | Cursor；LLM 走 **OpenAI 兼容接口**（默认 DeepSeek，`baseUrl` / `model` 可配置） |
-| 测试 | Unity Test Framework 1.1.33：EditMode 测试放 `Assets/Tests/Editor/`（编入 `Assembly-CSharp-Editor`，无需 asmdef；当前 **411 个**）；**改完代码 / 提示文案 / 接口 / 常量 / 错误信息后全量 Run All** |
+| 测试 | Unity Test Framework 1.1.33：EditMode 测试放 `Assets/Tests/Editor/`（编入 `Assembly-CSharp-Editor`，无需 asmdef；当前 **469 个**）；**改完代码 / 提示文案 / 接口 / 常量 / 错误信息后全量 Run All** |
 
 ## 3. 目录结构
 
@@ -101,6 +101,8 @@ README.md
 - **`tools` 字段用字符串拼接、请求 DTO 与响应 DTO 分开（W5-03）**：`JsonUtility` 不能嵌入原始 JSON 对象，也不能表达多态；`BuildRequestBody(..., toolsJson)` 在 `JsonUtility.ToJson(body)` 的闭合 `}` 前拼 `,"tools":<toolsJson>,"tool_choice":"auto"}`，**`toolsJson` 为 null / 空白时必须返回旧 JSON（测试逐字节锁定）**；请求仍用 `ChatMessage { role, content }`，响应单独用 `ResponseMessage { role, content, tool_calls }` + `ToolCallDto` / `ToolCallFunctionDto`——合并会导致请求体多出 `tool_calls: null`。Tool Calling 响应 `content` 为空、`finish_reason = "tool_calls"` 也是成功，成功判定不能依赖 `content` 非空。`arguments` 是 **JSON 字符串**（值里可能带空格），W5-04 解析参数时必须二次解析并做容错。
 - **`tools.json` 与代码必须同步（W5-03）**：仓库根 `tools.json` 由 `EditorToolDefinitions.BuildToolsJsonFileContent()` 导出，`EditorToolDefinitionsTests.ToolsJsonFile_MatchesDefinitions` 逐字符比对；**改 `EditorToolDefinitions` 的工具名 / 说明 / 参数 / 顺序后必须重新导出 `tools.json`（UTF-8 无 BOM）**，否则全量测试失败。`set_property` 的 `property` 用 13 项枚举、`position` 用固定 3 个 number 约束，参数名固定（W5-04 执行器按同一套名字解析）。
 - **W5-03 只选择不执行（W5-03）**：`EditorToolDefinition` / `EditorToolDefinitions` / `ToolCall` 与窗口「工具调用」区**不做任何场景 / 文件写操作**，`SelectToolAsync` 只非流式请求并展示工具名与参数 JSON；流式 `SendChatStreamAsync` 暂不支持 `tool_calls` 增量（`delta.tool_calls` 是分片参数，需拼接）；执行器、确认与 `Undo` 全部留给 W5-04。
+- **`ToolExecutor` 是唯一改场景入口 + 每次调用一个 Undo 组（W5-04）**：只有 `ToolExecutor.Execute` 调 Unity Editor API 改场景（`GameObject` / `Transform` / `PrefabUtility.InstantiatePrefab` / `Undo.*` / `EditorSceneManager.MarkSceneDirty`）；窗口只做「弹确认框 → 调 `Execute` → 回传消息 → 展示」。每次调用 `Undo.IncrementCurrentGroup()` + `finally Undo.CollapseUndoOperations(group)` 合成一个组（创建用 `RegisterCreatedObjectUndo`、改名 / 属性用 `RecordObject`、组件用 `Undo.AddComponent`），所以批量改名一次 Ctrl+Z 整体回退。**所有校验（找对象、找组件、找预制体、解析值、检查标签）必须在 `RecordObject` / 修改之前完成**，失败路径不能留下部分修改；找不到就报错「（未做任何修改）」，不硬改、不猜名字。只操作当前激活场景（含未激活物体），不保存场景、不执行脚本、不写 Project 资源。
+- **多轮工具循环、确认框与 `affected`（W5-04）**：每轮模型返回 `tool_calls` 都必须先弹 `EditorUtility.DisplayDialog`（`ToolAgentPrompt.ConfirmTitle` / `FormatConfirmMessage`），取消即终止整个流程（场景不变）；确认后把 `assistant(tool_calls)` 与每条 `tool(call_id, {"ok","tool","message","affected"})` 追加进 `ToolConversation` 再请求下一轮。**工具结果必须回传 `affected`（如改名后的新名字）**——试跑发现初版 Prompt 只让模型「一次返回多个调用」，模型第 1 轮只发 1 个 `rename_objects`，第 2 轮就因不知道新名字而直接总结停住；修正为 System Prompt「未全部完成继续调用工具」+ `MaxToolRounds = 3` 循环 + 到上限不带 `tools` 用 `SummaryPrompt + SummaryInstruction` 强制总结。`assistant.tool_calls[i].id` 与 `tool.tool_call_id` 必须一致（模型 id 缺失用 `ToolConversation.EffectiveCallId` 生成 `call_N` 兜底，两边同一个）；`arguments` 与 `tool.content` 都是 JSON 字符串（各需再转义一层）；消息拼接用字符串 + `EscapeJsonString`，不要用 `JsonUtility` 拼数组。`rename_objects` 跳过已带前缀物体（防 `Prop_Prop_Cube`）；`set_property` / `add_component` 按完整名称精确查找。
 
 ---
 
@@ -117,4 +119,4 @@ README.md
 - **局限**：单文件 26 行、单模型、默认温度、5 次；只代表「显式性能 / 空引用 / 命名」类问题的小文件基线，不能推断大文件或其他模型；严重度在边界会波动，UI 依赖 `GetSortedIssues()` 程序排序；评测数据由离线脚本调用与窗口相同的 Prompt / 解析器 / 请求体得到（窗口手工复现步骤见记录 §8）。
 
 ---
-_变更记录：v0.0 项目初始化草稿（2026-12-15）→ v0.1 补全环境、命名、目录边界、红线与验收（2026-12-17）→ v0.2 更新 Key 存储与三级优先级、网络红线（http/https、禁止重定向、失败转 LLMResult、Abort 主线程）、测试全量要求、新增「已知坑」（2026-12-22，W2-06）→ v0.2 补充 `docs/ARCHITECTURE.md` 目录与验收同步项（2026-12-22）。→ v0.3 补充 SSE 流式红线（按字节缓冲整行 UTF-8 解码、空闲超时、仅未输出前重试、取消保留内容、回调加锁）、已知坑新增 SSE 跨块、流式重试、token 粗估 / 上下文截断、嵌套 ScrollView 样式警告、改文案同步测试、导入期改文件→ v0.4 新增 §9 评测基线（W4-04）、已知坑新增答案注释、模型输出需程序归一排序、`richText = false`、报告落盘与表格转义、评测期 500 重试、外部编辑器跳行（2026-12-29，W4-06）→ v0.5 测试数 280 → 339，已知坑新增生成脚本 `max_tokens` 截断与 `finish_reason`、代码预览逐行绘制、生成目录不入库（2026-12-30，W5-01）→ v0.6 测试数 339 → 361，已知坑新增生成脚本落盘护栏与确认框、窗口外层滚动 / 说明折叠 / 输出区固定高度与底部提示（2026-12-30，W5-02）→ v0.7 测试数 361 → 411，已知坑新增 `tools` 字段拼接与响应 DTO 分离、`tools.json` 与代码同步、W5-03 只选择不执行（2026-12-30，W5-03）。_
+_变更记录：v0.0 项目初始化草稿（2026-12-15）→ v0.1 补全环境、命名、目录边界、红线与验收（2026-12-17）→ v0.2 更新 Key 存储与三级优先级、网络红线（http/https、禁止重定向、失败转 LLMResult、Abort 主线程）、测试全量要求、新增「已知坑」（2026-12-22，W2-06）→ v0.2 补充 `docs/ARCHITECTURE.md` 目录与验收同步项（2026-12-22）。→ v0.3 补充 SSE 流式红线（按字节缓冲整行 UTF-8 解码、空闲超时、仅未输出前重试、取消保留内容、回调加锁）、已知坑新增 SSE 跨块、流式重试、token 粗估 / 上下文截断、嵌套 ScrollView 样式警告、改文案同步测试、导入期改文件→ v0.4 新增 §9 评测基线（W4-04）、已知坑新增答案注释、模型输出需程序归一排序、`richText = false`、报告落盘与表格转义、评测期 500 重试、外部编辑器跳行（2026-12-29，W4-06）→ v0.5 测试数 280 → 339，已知坑新增生成脚本 `max_tokens` 截断与 `finish_reason`、代码预览逐行绘制、生成目录不入库（2026-12-30，W5-01）→ v0.6 测试数 339 → 361，已知坑新增生成脚本落盘护栏与确认框、窗口外层滚动 / 说明折叠 / 输出区固定高度与底部提示（2026-12-30，W5-02）→ v0.7 测试数 361 → 411，已知坑新增 `tools` 字段拼接与响应 DTO 分离、`tools.json` 与代码同步、W5-03 只选择不执行（2026-12-30，W5-03）→ v0.8 测试数 411 → 469，已知坑新增 `ToolExecutor` 唯一改场景入口 + 每调用一个 Undo 组、多轮工具循环与确认框、`affected` 与 `tool_call_id` 配对（2026-12-30，W5-04）。_
