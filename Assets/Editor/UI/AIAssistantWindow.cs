@@ -46,6 +46,9 @@ namespace UnityAiAssistant.Editor.UI
     /// 「保存到 Assets/Editor/Generated」：写盘前必弹确认框（同名文件提示覆盖），由 <see cref="GeneratedScriptWriter"/>
     /// 校验目录护栏（只允许该目录内形如 `{类名}.cs` 的文件）并落盘，成功后触发 `AssetDatabase.Refresh` 刷新编译，
     /// 不自动执行生成的脚本。
+    /// W5-03 起新增「工具调用（W5-03：只选择，不执行）」区：点「测试工具选择」把输入框指令与 4 个工具 Schema
+    /// （<see cref="EditorToolDefinitions"/>：create_object / rename_objects / set_property / add_component）发给模型，
+    /// 只展示模型返回的 tool call（工具名 + 参数 JSON），**不执行任何场景操作**（执行器与两轮回调在 W5-04）。
     /// </summary>
     public class AIAssistantWindow : EditorWindow
     {
@@ -178,6 +181,15 @@ namespace UnityAiAssistant.Editor.UI
         /// <summary>W5-01：「已复制 ✓」提示的截止时间（EditorApplication.timeSinceStartup 秒）。</summary>
         private double _copiedGeneratedFlashUntil;
 
+        /// <summary>W5-03：最近一次「测试工具选择」模型返回的 tool call 列表（只展示，不执行）。</summary>
+        private List<ToolCall> _lastToolCalls = new List<ToolCall>();
+
+        /// <summary>W5-03：工具选择区的状态提示（空指令 / 请求失败 / 已返回等）。</summary>
+        private string _lastToolCallStatus;
+
+        /// <summary>W5-03：是否正在请求模型选择工具（结果区显示「正在请求模型选择工具…」）。</summary>
+        private bool _isSelectingTool;
+
         /// <summary>「点击停止 → 请求真正结束」的计时器，仅用于 Console 日志验证 1 秒内结束。</summary>
         private System.Diagnostics.Stopwatch _stopStopwatch;
 
@@ -231,6 +243,7 @@ namespace UnityAiAssistant.Editor.UI
             DrawInputArea();
             DrawReviewInputArea();
             DrawActionBar();
+            DrawToolCallArea();
             DrawGenerateResultArea();
             DrawReviewResultArea();
             DrawOutputArea();
@@ -470,6 +483,9 @@ namespace UnityAiAssistant.Editor.UI
             EditorGUILayout.LabelField(
                 "流程：输入需求 → 点「生成脚本」→ 在「脚本生成」区点「保存到 Assets/Editor/Generated」→ 弹确认框 → 保存并刷新编译。",
                 EditorStyles.wordWrappedMiniLabel);
+            EditorGUILayout.LabelField(
+                "工具选择（W5-03）：输入框写指令（如「把 Cube 改名」）→ 点「工具调用」区「测试工具选择」→ 查看模型返回的 tool call（只展示，不执行）。",
+                EditorStyles.wordWrappedMiniLabel);
             _showHeaderHelp = EditorGUILayout.Foldout(_showHeaderHelp, "使用说明（点击展开 / 收起）", true);
             if (!_showHeaderHelp)
             {
@@ -498,6 +514,9 @@ namespace UnityAiAssistant.Editor.UI
                 "窗口「脚本生成」区显示类名、建议保存路径 Assets/Editor/Generated/{类名}.cs、检查清单与代码预览并可「复制脚本」；" +
                 "保存脚本（W5-02）：点「保存到 Assets/Editor/Generated」会先弹确认框（同名文件提示将覆盖），" +
                 "只允许写入该目录、保存后触发 Unity 刷新编译，不会自动执行生成的脚本。\n" +
+                "工具调用（W5-03）：在输入框写指令（如「把 Cube 改名」），点「工具调用」区「测试工具选择」——" +
+                "请求附带 4 个工具 Schema（create_object / rename_objects / set_property / add_component），" +
+                "模型只返回要调用的工具名与参数 JSON，窗口只展示不执行；执行器与两轮回调在 W5-04。\n" +
                 "Key 来源（环境变量 / 临时输入 / 仓库外本地配置）见左侧「设置…」；请求体与结果打印到 Console。",
                 MessageType.Info);
             EditorGUILayout.Space(4f);
@@ -669,6 +688,69 @@ namespace UnityAiAssistant.Editor.UI
                         Clear();
                     }
                 }
+            }
+
+            EditorGUILayout.Space(4f);
+        }
+
+        /// <summary>
+        /// W5-03：工具选择区（只选择，不执行）——用输入框的指令 + 4 个工具 Schema 非流式请求模型，
+        /// 展示模型返回的 tool call（工具名 + 参数 JSON）；不执行任何场景操作（执行器在 W5-04）。
+        /// 四种状态：正在请求 / 有结果（列表）/ 尚无结果 / 状态提示（空指令、失败、没有返回 tool call 等）。
+        /// </summary>
+        private void DrawToolCallArea()
+        {
+            EditorGUILayout.LabelField("工具调用（W5-03：只选择，不执行）", EditorStyles.boldLabel);
+
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                using (new EditorGUI.DisabledScope(_isSending))
+                {
+                    if (GUILayout.Button(
+                            new GUIContent(
+                                "测试工具选择",
+                                "用输入框的指令请求模型：附带 4 个工具定义（" + EditorToolDefinitions.NamesText + "），" +
+                                "只显示模型返回的 tool call（工具名 + 参数），不执行任何场景操作。"),
+                            GUILayout.Height(22f),
+                            GUILayout.Width(112f)))
+                    {
+                        SelectTool();
+                    }
+                }
+
+                EditorGUILayout.LabelField(
+                    "输入框写「把 Cube 改名」等指令 → 点左侧按钮看模型选哪个工具",
+                    EditorStyles.wordWrappedMiniLabel);
+            }
+
+            if (_isSelectingTool)
+            {
+                EditorGUILayout.LabelField("（正在请求模型选择工具…）", EditorStyles.wordWrappedMiniLabel);
+            }
+            else if (_lastToolCalls.Count > 0)
+            {
+                using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
+                {
+                    for (int i = 0; i < _lastToolCalls.Count; i++)
+                    {
+                        ToolCall call = _lastToolCalls[i];
+                        EditorGUILayout.LabelField($"{i + 1}. {call.Name}", EditorStyles.boldLabel);
+                        EditorGUILayout.LabelField(
+                            string.IsNullOrEmpty(call.ArgumentsJson) ? "（无参数）" : call.ArgumentsJson,
+                            EditorStyles.wordWrappedMiniLabel);
+                    }
+                }
+            }
+            else if (string.IsNullOrEmpty(_lastToolCallStatus))
+            {
+                EditorGUILayout.LabelField(
+                    "（尚无工具选择结果：在上方输入框写指令后点「测试工具选择」；W5-03 只展示模型返回的 tool call，不执行）",
+                    EditorStyles.wordWrappedMiniLabel);
+            }
+
+            if (!string.IsNullOrEmpty(_lastToolCallStatus))
+            {
+                EditorGUILayout.LabelField(_lastToolCallStatus, EditorStyles.wordWrappedMiniLabel);
             }
 
             EditorGUILayout.Space(4f);
@@ -1422,6 +1504,149 @@ namespace UnityAiAssistant.Editor.UI
             _copiedGeneratedFlashUntil = 0;
         }
 
+        /// <summary>W5-03：点击「测试工具选择」（不等待，结果由 <see cref="SelectToolAsync"/> 回写界面）；请求进行中忽略重复点击。</summary>
+        private void SelectTool()
+        {
+            if (_isSending)
+            {
+                return;
+            }
+
+            _ = SelectToolAsync();
+        }
+
+        /// <summary>
+        /// W5-03：工具选择主链路：取输入框指令（为空只提示）→ 清掉上一次工具选择结果 → 读配置 →
+        /// 用 <see cref="EditorToolDefinitions.SystemPrompt"/> 与 <see cref="EditorToolDefinitions.BuildToolsJson()"/> 非流式请求模型 →
+        /// 展示 <see cref="LLMResult.ToolCalls"/>（工具名 + 参数 JSON）与 Console / 输出区摘要；
+        /// **不执行任何工具 / 场景操作**（执行器与两轮回调在 W5-04）。
+        /// 取消 / 失败与普通发送一致（保留已输出内容、按钮恢复「发送」）。
+        /// </summary>
+        private async Task SelectToolAsync()
+        {
+            string instruction = _inputText.Trim();
+            if (instruction.Length == 0)
+            {
+                _lastToolCallStatus = ToolCall.FormatEmptyInstructionStatus();
+                Debug.LogWarning(ToolCall.FormatEmptyInstructionLog());
+                Repaint();
+                return;
+            }
+
+            ResetToolCallState();
+
+            LLMConfig config = LLMConfig.Load();
+            if (!config.IsValid)
+            {
+                _lastToolCallStatus = $"工具选择失败：{config.ValidationError}";
+                AppendOutput($"> [工具选择] {instruction}\n[配置错误] {config.ValidationError}\n\n");
+                return;
+            }
+
+            string toolsJson = EditorToolDefinitions.BuildToolsJson();
+            _isSending = true;
+            _isSelectingTool = true;
+            _stopRequested = false;
+            _stopStopwatch = null;
+            _requestCts = new CancellationTokenSource();
+
+            // 验收依据：Console 打印附带几个工具定义、tools JSON 长度与指令原文。
+            Debug.Log(ToolCall.FormatSelectionRequestLog(instruction, EditorToolDefinitions.All.Length, toolsJson.Length));
+            AppendOutput($"> [工具选择] {instruction}\n");
+            AppendOutput(
+                $"[工具] 附带 {EditorToolDefinitions.All.Length} 个工具定义（{EditorToolDefinitions.NamesText}）；" +
+                "只让模型返回要调用的工具与参数，不执行任何场景操作。\n");
+            Repaint();
+
+            try
+            {
+                LLMClient client = new LLMClient(config);
+                LLMResult result = await client.SendChatAsync(
+                    instruction,
+                    _requestCts.Token,
+                    EditorToolDefinitions.SystemPrompt,
+                    toolsJson);
+
+                if (this == null)
+                {
+                    return; // 窗口在等待期间被关闭
+                }
+
+                if (result.IsSuccess)
+                {
+                    _lastToolCalls = new List<ToolCall>(result.ToolCalls);
+                    if (_lastToolCalls.Count > 0)
+                    {
+                        _lastToolCallStatus = ToolCall.FormatSelectionStatus(_lastToolCalls);
+                        Debug.Log(ToolCall.FormatSelectionLog(_lastToolCalls));
+                        AppendOutput($"{ToolCall.FormatSelectionOutputNotice(_lastToolCalls)}\n");
+                    }
+                    else
+                    {
+                        _lastToolCallStatus = ToolCall.FormatNoToolCallStatus(result.FinishReason);
+                        Debug.LogWarning(ToolCall.FormatNoToolCallLog(result.FinishReason));
+                        AppendOutput($"{ToolCall.FormatNoToolCallOutputNotice(result.FinishReason)}\n");
+                        if (!string.IsNullOrWhiteSpace(result.Content))
+                        {
+                            AppendOutput($"{result.Content.TrimEnd()}\n");
+                        }
+                    }
+
+                    AppendOutput(
+                        $"（tokens: prompt={result.PromptTokens}, completion={result.CompletionTokens}, total={result.TotalTokens}, finish_reason={result.FinishReason}）\n\n");
+                }
+                else if (result.Kind == LLMResult.ErrorKind.Cancelled)
+                {
+                    _lastToolCallStatus = "工具选择请求已停止。";
+                    AppendOutput("[已停止] 工具选择请求已取消，按钮已恢复为「发送」。\n\n");
+                }
+                else
+                {
+                    string attemptsText = result.Attempts > 1 ? $"（共尝试 {result.Attempts} 次）" : string.Empty;
+                    _lastToolCallStatus = $"工具选择失败：{result.ErrorMessage}{attemptsText}";
+                    AppendOutput($"[请求失败] {result.ErrorMessage}{attemptsText}\n\n");
+                }
+            }
+            catch (Exception ex)
+            {
+                // LLMClient 已把网络/解析问题转成 LLMResult；这里兜底处理未预期异常，避免静默丢失。
+                Debug.LogError($"[AI 助手] 工具选择时发生未预期异常：{ex}");
+                if (this != null)
+                {
+                    _lastToolCallStatus = $"工具选择失败：未预期异常：{ex.Message}";
+                    AppendOutput($"[请求失败] 未预期异常：{ex.Message}\n\n");
+                }
+            }
+            finally
+            {
+                bool stopRequestedByUser = _stopRequested;
+                CancellationTokenSource cts = _requestCts;
+                _requestCts = null;
+                _isSending = false;
+                _isSelectingTool = false;
+                _stopRequested = false;
+                _stopStopwatch = null;
+                cts?.Dispose();
+
+                if (stopRequestedByUser)
+                {
+                    Debug.Log("[AI 助手] 工具选择请求已停止，按钮已恢复为「发送」。");
+                }
+
+                if (this != null)
+                {
+                    Repaint();
+                }
+            }
+        }
+
+        /// <summary>W5-03：清空工具选择结果与状态提示（新一次请求与「清空」复用）。</summary>
+        private void ResetToolCallState()
+        {
+            _lastToolCalls = new List<ToolCall>();
+            _lastToolCallStatus = null;
+        }
+
         /// <summary>W4-03：清空审查结果相关缓存（问题列表、滚动、定位提示、复制提示），供新一次审查与「清空」复用。</summary>
         private void ResetReviewResultState()
         {
@@ -2055,7 +2280,7 @@ namespace UnityAiAssistant.Editor.UI
             Repaint();
         }
 
-        /// <summary>清空输入与输出区域（含代码块分段、复制提示状态、最近一次审查结果与问题列表 / 定位提示、生成脚本结果）。</summary>
+        /// <summary>清空输入与输出区域（含代码块分段、复制提示状态、最近一次审查结果与问题列表 / 定位提示、生成脚本结果、工具选择结果）。</summary>
         private void Clear()
         {
             _inputText = string.Empty;
@@ -2065,6 +2290,7 @@ namespace UnityAiAssistant.Editor.UI
             _copiedFlashUntil = 0;
             ResetGeneratedScriptState();
             ResetReviewResultState();
+            ResetToolCallState();
             _outputScroll = Vector2.zero;
             GUI.FocusControl(null);
             Repaint();

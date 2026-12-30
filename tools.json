@@ -1,0 +1,114 @@
+[
+  {
+    "type": "function",
+    "function": {
+      "name": "create_object",
+      "description": "在当前打开的场景中创建一个新的 GameObject（只修改场景，不保存场景资源）。prefabName 填 Unity 内置几何体名称（Cube、Sphere、Capsule、Cylinder、Plane、Quad）或 Assets/ 下的预制体路径；name 是新物体在 Hierarchy 里的名称；position 是世界坐标 [x, y, z]。用户说「创建一个 Cube 叫 Player，放在 (0, 1, 0)」时用本工具。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "prefabName": {
+            "type": "string",
+            "description": "要创建的物体类型：Unity 内置几何体名称（Cube / Sphere / Capsule / Cylinder / Plane / Quad），或 Assets/ 下的预制体路径（例如 Assets/Prefabs/Enemy.prefab）。"
+          },
+          "name": {
+            "type": "string",
+            "description": "新物体在 Hierarchy 中的名称（例如 Player）；用户没给名字时用 prefabName 作为名称。"
+          },
+          "position": {
+            "type": "array",
+            "description": "新物体的世界坐标 [x, y, z]（3 个数字，例如 [0, 1, 0]）；用户未指定位置时填 [0, 0, 0]。",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 3,
+            "maxItems": 3
+          }
+        },
+        "required": [
+          "prefabName",
+          "name",
+          "position"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "rename_objects",
+      "description": "给当前场景中名称包含 keyword 的所有 GameObject 在原名前加上 prefix 前缀（例如 keyword=\"Cube\"、prefix=\"Prop_\" 会把 Cube 改名为 Prop_Cube，Cube (1) 改名为 Prop_Cube (1)）。只改物体名称，不改层级、不改组件、不改资源文件名。用户说「把 Cube 改名」「给所有 Cube 加 Prop_ 前缀」时用本工具。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "keyword": {
+            "type": "string",
+            "description": "名称关键字（区分大小写的包含匹配）：只处理名称里包含该关键字的场景物体，例如 Cube。"
+          },
+          "prefix": {
+            "type": "string",
+            "description": "加在原名前面的前缀（例如 Prop_）；用户只说「改名」没给前缀时，填一个简短明确的前缀（例如 Renamed_）。"
+          }
+        },
+        "required": [
+          "keyword",
+          "prefix"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "set_property",
+      "description": "修改当前场景中某个 GameObject 的一个属性。name 是物体的完整名称（精确匹配）；property 只能取列出的属性名；value 一律写成字符串：布尔填 \"true\" / \"false\"，数字填十进制数（如 \"1.5\"），tag 填标签名，layer 填整数。用户说「把 Cube 设为 static」「隐藏 Cube」「把 Cube 的 X 坐标改成 2」时用本工具。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "要修改的 GameObject 名称（精确匹配，例如 Cube）。"
+          },
+          "property": {
+            "type": "string",
+            "description": "要修改的属性名：active（显示 / 隐藏，布尔）、static（是否 Static，布尔）、tag（标签名）、layer（层，整数 0~31）、position.x / position.y / position.z（世界坐标，数字）、rotation.x / rotation.y / rotation.z（欧拉角，数字）、localScale.x / localScale.y / localScale.z（缩放，数字）。",
+            "enum": ["active", "static", "tag", "layer", "position.x", "position.y", "position.z", "rotation.x", "rotation.y", "rotation.z", "localScale.x", "localScale.y", "localScale.z"]
+          },
+          "value": {
+            "type": "string",
+            "description": "属性值（一律写成字符串）：布尔写 \"true\" 或 \"false\"，数字写十进制（例如 \"1.5\"），tag 写标签名，layer 写整数（例如 \"5\"）。"
+          }
+        },
+        "required": [
+          "name",
+          "property",
+          "value"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "add_component",
+      "description": "给当前场景中某个 GameObject 添加一个组件（如果已经存在则不重复添加）。name 是物体完整名称（精确匹配）；component 是 Unity 组件类名（如 Rigidbody、BoxCollider、MeshRenderer、Light、AudioSource）或项目里的脚本类名（不含命名空间）。用户说「给 Cube 加 Rigidbody」「给 Player 添加 AudioSource」时用本工具。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "要添加组件的 GameObject 名称（精确匹配，例如 Cube）。"
+          },
+          "component": {
+            "type": "string",
+            "description": "要添加的组件类名（不含命名空间），例如 Rigidbody、BoxCollider、MeshRenderer、Light、AudioSource。"
+          }
+        },
+        "required": [
+          "name",
+          "component"
+        ]
+      }
+    }
+  }
+]

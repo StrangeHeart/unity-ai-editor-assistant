@@ -29,6 +29,10 @@ namespace UnityAiAssistant.Editor.Core
     ///   非流式的 <see cref="SendChatAsync"/> 保留（接口兼容 + 单测使用）。
     /// - W3-03：请求体支持可选的 system 消息（在 messages 里排在 user 之前）；传入 null / 空白时不发 system 消息，
     ///   与旧请求体完全一致（便于同一问题在「有 / 无 System Prompt」下做对比）。System Prompt 文本见 <see cref="SystemPrompt.Default"/>。
+    /// - W5-03：非流式 <see cref="SendChatAsync"/> 支持可选 toolsJson（<see cref="EditorToolDefinitions.BuildToolsJson()"/> 生成的
+    ///   tools 数组）——请求体追加 "tools" 与 "tool_choice":"auto"；响应解析 choices[0].message.tool_calls 到
+    ///   <see cref="LLMResult.ToolCalls"/>（模型只决定调用哪个工具与参数，不执行）。未传 toolsJson 时请求体与旧版逐字节一致。
+    ///   流式请求暂不支持 tool_calls 增量（W5-04 的工具调用轮次同样走非流式，最终总结轮再决定是否流式）。
     /// </summary>
     public sealed class LLMClient
     {
@@ -81,7 +85,11 @@ namespace UnityAiAssistant.Editor.Core
         /// <param name="prompt">用户输入的问题（非空）。</param>
         /// <param name="cancellationToken">用于取消请求（含重试等待）；取消后返回 Kind = Cancelled 的结果。</param>
         /// <param name="systemPrompt">可选 System Prompt（W3-03）；为 null 或空白时请求体只有 user 消息。</param>
-        public async Task<LLMResult> SendChatAsync(string prompt, CancellationToken cancellationToken = default, string systemPrompt = null)
+        /// <param name="toolsJson">
+        /// 可选 tools JSON 数组（W5-03，形如 <see cref="EditorToolDefinitions.BuildToolsJson()"/> 的输出）；
+        /// 为 null 或空白时不发 tools 字段，请求体与旧版完全一致。传入时请求体追加 "tools" 与 "tool_choice":"auto"。
+        /// </param>
+        public async Task<LLMResult> SendChatAsync(string prompt, CancellationToken cancellationToken = default, string systemPrompt = null, string toolsJson = null)
         {
             if (string.IsNullOrWhiteSpace(prompt))
             {
@@ -98,11 +106,12 @@ namespace UnityAiAssistant.Editor.Core
                 return LLMResult.Failure(LLMResult.ErrorKind.Cancelled, "请求已取消。");
             }
 
-            string requestJson = BuildRequestBody(_config.Model, prompt, DefaultMaxTokens, stream: false, systemPrompt: systemPrompt);
+            string requestJson = BuildRequestBody(_config.Model, prompt, DefaultMaxTokens, stream: false, systemPrompt: systemPrompt, toolsJson: toolsJson);
             string url = _config.ChatCompletionsUrl;
 
             // 验收要求：请求体打印到 Console，且与 curl / Postman 验证过的一致（请求体不含 Key）。
-            Debug.Log($"{LogPrefix} POST {url}（{DescribeSystemPrompt(systemPrompt)}）\n请求体: {requestJson}");
+            string toolsLog = string.IsNullOrWhiteSpace(toolsJson) ? string.Empty : $"，已附带工具定义（{toolsJson.Trim().Length} 字符）";
+            Debug.Log($"{LogPrefix} POST {url}（{DescribeSystemPrompt(systemPrompt)}{toolsLog}）\n请求体: {requestJson}");
 
             int totalAttempts = _maxRetries + 1;
             LLMResult lastResult = null;
@@ -501,7 +510,10 @@ namespace UnityAiAssistant.Editor.Core
                 LLMResult result = ParseResponse(responseBody);
                 if (result.IsSuccess)
                 {
-                    Debug.Log($"{LogPrefix} 请求成功：prompt_tokens={result.PromptTokens}，completion_tokens={result.CompletionTokens}，total_tokens={result.TotalTokens}");
+                    string toolCallsLog = result.HasToolCalls
+                        ? $"，tool_calls={result.ToolCalls.Count}（{ToolCall.FormatNames(result.ToolCalls)}）"
+                        : string.Empty;
+                    Debug.Log($"{LogPrefix} 请求成功：prompt_tokens={result.PromptTokens}，completion_tokens={result.CompletionTokens}，total_tokens={result.TotalTokens}{toolCallsLog}");
                 }
                 else
                 {
@@ -667,6 +679,16 @@ namespace UnityAiAssistant.Editor.Core
         /// </summary>
         internal static string BuildRequestBody(string model, string prompt, int maxTokens, bool stream, string systemPrompt)
         {
+            return BuildRequestBody(model, prompt, maxTokens, stream, systemPrompt, toolsJson: null);
+        }
+
+        /// <summary>
+        /// W5-03：拼装请求体 JSON，支持可选 tools。
+        /// toolsJson 为 null / 空白时输出与旧版逐字节一致；传入时在闭合大括号前追加
+        /// `"tools":[...],"tool_choice":"auto"`（JsonUtility 不能直接嵌入原始 JSON 对象，所以这里做字符串拼接）。
+        /// </summary>
+        internal static string BuildRequestBody(string model, string prompt, int maxTokens, bool stream, string systemPrompt, string toolsJson)
+        {
             ChatMessage userMessage = new ChatMessage { role = "user", content = prompt };
             ChatMessage[] messages = string.IsNullOrWhiteSpace(systemPrompt)
                 ? new[] { userMessage }
@@ -683,7 +705,15 @@ namespace UnityAiAssistant.Editor.Core
                 stream = stream,
                 max_tokens = maxTokens
             };
-            return JsonUtility.ToJson(body);
+            string json = JsonUtility.ToJson(body);
+
+            if (string.IsNullOrWhiteSpace(toolsJson))
+            {
+                return json;
+            }
+
+            string trimmedTools = toolsJson.Trim();
+            return json.Substring(0, json.Length - 1) + ",\"tools\":" + trimmedTools + ",\"tool_choice\":\"auto\"}";
         }
 
         /// <summary>日志里标注本次请求是否带 System Prompt（含字符数），方便在 Console 区分对比的两组请求。</summary>
@@ -737,11 +767,38 @@ namespace UnityAiAssistant.Editor.Core
             }
 
             string content = response.choices[0].message.content ?? string.Empty;
+            ToolCall[] toolCalls = MapToolCalls(response.choices[0].message.tool_calls);
             Usage usage = response.usage;
             int promptTokens = usage != null ? usage.prompt_tokens : 0;
             int completionTokens = usage != null ? usage.completion_tokens : 0;
             int totalTokens = usage != null ? usage.total_tokens : 0;
-            return LLMResult.Success(content, promptTokens, completionTokens, totalTokens, responseBody, finishReason: response.choices[0].finish_reason);
+            return LLMResult.Success(content, promptTokens, completionTokens, totalTokens, responseBody, finishReason: response.choices[0].finish_reason, toolCalls: toolCalls);
+        }
+
+        /// <summary>
+        /// W5-03：把响应里的 tool_calls 映射成 <see cref="ToolCall"/>，跳过残缺项（null / 缺 function / 空工具名）；
+        /// 未返回时返回空数组（不把 null 传给调用方）。
+        /// </summary>
+        private static ToolCall[] MapToolCalls(ToolCallDto[] rawCalls)
+        {
+            if (rawCalls == null || rawCalls.Length == 0)
+            {
+                return Array.Empty<ToolCall>();
+            }
+
+            List<ToolCall> calls = new List<ToolCall>();
+            for (int i = 0; i < rawCalls.Length; i++)
+            {
+                ToolCallDto dto = rawCalls[i];
+                if (dto == null || dto.function == null || string.IsNullOrWhiteSpace(dto.function.name))
+                {
+                    continue;
+                }
+
+                calls.Add(new ToolCall(dto.id, dto.function.name, dto.function.arguments));
+            }
+
+            return calls.ToArray();
         }
 
         /// <summary>从错误响应体里取 error.message（如 401 的 "Authentication Fails"）；不是 JSON 时返回 null。</summary>
@@ -771,11 +828,38 @@ namespace UnityAiAssistant.Editor.Core
         // ---------- 以下为 OpenAI 兼容接口的 JSON DTO ----------
         // 字段名必须与接口 JSON 键名一致（JsonUtility 按字段名序列化/反序列化），因此不按 _camelCase 命名。
 
+        /// <summary>请求体里的聊天消息（只含 role / content，保持与旧版 JSON 逐字节一致，不要加字段）。</summary>
         [Serializable]
         private sealed class ChatMessage
         {
             public string role = string.Empty;
             public string content = string.Empty;
+        }
+
+        /// <summary>响应里的 assistant 消息（W5-03 增加 tool_calls；与请求 DTO 分开，避免请求体多出 null 字段）。</summary>
+        [Serializable]
+        private sealed class ResponseMessage
+        {
+            public string role = string.Empty;
+            public string content = string.Empty;
+            public ToolCallDto[] tool_calls = null;
+        }
+
+        /// <summary>响应 tool_calls 数组的一项：id / type / function{name, arguments}。</summary>
+        [Serializable]
+        private sealed class ToolCallDto
+        {
+            public string id = string.Empty;
+            public string type = string.Empty;
+            public ToolCallFunctionDto function = null;
+        }
+
+        /// <summary>tool_calls[i].function：工具名 + 参数 JSON 字符串。</summary>
+        [Serializable]
+        private sealed class ToolCallFunctionDto
+        {
+            public string name = string.Empty;
+            public string arguments = string.Empty;
         }
 
         [Serializable]
@@ -797,7 +881,7 @@ namespace UnityAiAssistant.Editor.Core
         [Serializable]
         private sealed class Choice
         {
-            public ChatMessage message = null;
+            public ResponseMessage message = null;
             public string finish_reason = string.Empty;
         }
 

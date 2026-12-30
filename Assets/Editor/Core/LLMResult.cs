@@ -1,10 +1,12 @@
 using System;
+using System.Collections.Generic;
 
 namespace UnityAiAssistant.Editor.Core
 {
     /// <summary>
     /// 一次聊天请求的结果。
     /// 成功：<see cref="IsSuccess"/> 为 true，<see cref="Content"/> 是模型回复，token 用量见三个 Tokens 属性。
+    /// W5-03：带 tools 的请求可能返回 <see cref="ToolCalls"/>（模型想调用的工具 + 参数，不执行），此时 Content 可能为空。
     /// 失败：<see cref="Kind"/> 区分错误类别，<see cref="ErrorMessage"/> 可直接展示给用户，
     /// <see cref="Attempts"/> 记录共尝试了几次（W2-03 起网络抖动 / 限流 / 5xx 会自动重试）。
     /// </summary>
@@ -39,6 +41,15 @@ namespace UnityAiAssistant.Editor.Core
         /// </summary>
         public string FinishReason { get; private set; }
 
+        /// <summary>
+        /// W5-03：模型返回的 tool_calls（模型决定「调用哪个工具 + 参数」，执行权仍在本地）。
+        /// 未返回时为空集合（永不为 null）；只做展示 / 后续 W5-04 执行，解析层不执行任何操作。
+        /// </summary>
+        public IReadOnlyList<ToolCall> ToolCalls { get; private set; } = Array.Empty<ToolCall>();
+
+        /// <summary>是否返回了至少一个 tool call（finish_reason 通常为 "tool_calls"）。</summary>
+        public bool HasToolCalls => ToolCalls.Count > 0;
+
         public int PromptTokens { get; private set; }
         public int CompletionTokens { get; private set; }
         public int TotalTokens { get; private set; }
@@ -50,8 +61,16 @@ namespace UnityAiAssistant.Editor.Core
         {
         }
 
-        /// <summary>构造成功结果。</summary>
-        public static LLMResult Success(string content, int promptTokens, int completionTokens, int totalTokens, string rawBody, int attempts = 1, string finishReason = null)
+        /// <summary>构造成功结果。W5-03 起可附带 tool_calls（未返回时传 null 或空数组）。</summary>
+        public static LLMResult Success(
+            string content,
+            int promptTokens,
+            int completionTokens,
+            int totalTokens,
+            string rawBody,
+            int attempts = 1,
+            string finishReason = null,
+            ToolCall[] toolCalls = null)
         {
             return new LLMResult
             {
@@ -61,6 +80,7 @@ namespace UnityAiAssistant.Editor.Core
                 ErrorMessage = string.Empty,
                 RawBody = rawBody ?? string.Empty,
                 FinishReason = finishReason ?? string.Empty,
+                ToolCalls = toolCalls ?? Array.Empty<ToolCall>(),
                 PromptTokens = promptTokens,
                 CompletionTokens = completionTokens,
                 TotalTokens = totalTokens,
@@ -80,6 +100,7 @@ namespace UnityAiAssistant.Editor.Core
                 StatusCode = statusCode,
                 RawBody = rawBody ?? string.Empty,
                 FinishReason = string.Empty,
+                ToolCalls = Array.Empty<ToolCall>(),
                 Attempts = attempts
             };
         }
@@ -111,6 +132,7 @@ namespace UnityAiAssistant.Editor.Core
                 StatusCode = StatusCode,
                 RawBody = RawBody,
                 FinishReason = FinishReason,
+                ToolCalls = ToolCalls,
                 PromptTokens = PromptTokens,
                 CompletionTokens = CompletionTokens,
                 TotalTokens = TotalTokens,
