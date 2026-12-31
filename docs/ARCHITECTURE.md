@@ -1,7 +1,7 @@
 # 项目说明与架构（从建项到当前）
 
 > 仓库：`unity-ai-editor-assistant`  
-> 最后更新：2026-12-30 ｜ 对应代码状态：`e70a9cf` ｜ 阶段：第 5 周进行中（W5-01 ~ W5-04 已完成，共 469 个测试）  
+> 最后更新：2026-12-31 ｜ 对应代码状态：`5bec679` ｜ 阶段：第 5 周进行中（W5-01 ~ W5-05 已完成，共 489 个测试）  
 > 维护约定：本文档只写**已经发生的事实**；每次任务收尾按 [§9 维护清单](#9-如何扩展本文档维护约定) 补充。新增/修改脚本、调用链、配置项、错误类型后必须同步本文件。
 
 ## 目录
@@ -13,7 +13,7 @@
 | [3. 目录结构](#3-目录结构) | 每个目录 / 文件的用途 | 找文件 |
 | [4. 改动时间线](#4-改动时间线从建项开始) | 建项至今每次提交改了什么 | 回顾 / 交接 |
 | [5. 架构与模块职责](#5-架构与模块职责) | 分层、依赖、模块关系 | 改代码前 |
-| [6. 代码调用流程](#6-代码调用流程) | 发送、配置、重试、取消、停止按钮、System Prompt、上下文打包、审查输入准备、审查请求与结果解析、审查结果列表与定位、审查报告导出、自然语言生成脚本与截断检测、生成脚本保存与目录护栏、工具 Schema 与 tool_calls 选择、本地工具执行与多轮回调、设置页 | 调试 / 面试讲流程 |
+| [6. 代码调用流程](#6-代码调用流程) | 发送、配置、重试、取消、停止按钮、System Prompt、上下文打包、审查输入准备、审查请求与结果解析、审查结果列表与定位、审查报告导出、自然语言生成脚本与截断检测、生成脚本保存与目录护栏、工具 Schema 与 tool_calls 选择、本地工具执行与多轮回调、端到端失败护栏、设置页 | 调试 / 面试讲流程 |
 | [7. 脚本说明](#7-脚本说明) | 每个脚本的职责、成员、调用关系 | 改某个脚本前 |
 | [8. 配置、外部接口与日志](#8-配置外部接口与日志) | 配置文件、请求体、Console 日志 | 排查请求问题 |
 | [9. 如何扩展本文档](#9-如何扩展本文档维护约定) | 补充模板与检查清单 | 每次任务收尾 |
@@ -38,9 +38,9 @@
 
 ## 2. 项目概览
 
-**是什么**：在 Unity Editor 中接入大模型（LLM）的编辑器工具。已实现「在编辑器窗口里向 DeepSeek（OpenAI 兼容接口）流式提问并显示回复」「代码审查（选中脚本 → 结构化问题列表 → 点击定位 → 导出报告）」「自然语言生成 Editor 脚本（W5-01 生成 → 校验 → 显示 → 复制；W5-02 保存确认 → 目录护栏 → 写入 `Assets/Editor/Generated/` → 刷新编译）」三个闭环，以及 Tool Calling 全链路（W5-03 工具 Schema 与 `tool_calls` 解析；W5-04 确认后由本地执行器改场景 → 结果回传模型 → 多轮直到总结）。
+**是什么**：在 Unity Editor 中接入大模型（LLM）的编辑器工具。已实现「在编辑器窗口里向 DeepSeek（OpenAI 兼容接口）流式提问并显示回复」「代码审查（选中脚本 → 结构化问题列表 → 点击定位 → 导出报告）」「自然语言生成 Editor 脚本（W5-01 生成 → 校验 → 显示 → 复制；W5-02 保存确认 → 目录护栏 → 写入 `Assets/Editor/Generated/` → 刷新编译）」三个闭环，以及 Tool Calling 全链路（W5-03 工具 Schema 与 `tool_calls` 解析；W5-04 确认后由本地执行器改场景 → 结果回传模型 → 多轮直到总结；W5-05 端到端 5 条指令试跑与失败护栏：模糊指令不猜不调工具、失败调用回滚 Undo 组、状态行标出成功 / 失败个数）。
 
-**当前能力（截至 2026-12-30，W5-04）**：
+**当前能力（截至 2026-12-31，W5-05）**：
 
 - 菜单 `Window/AI 助手` 打开聊天窗口：输入问题 → **流式**请求（SSE，`stream:true`）→ 回复逐块追加显示 → 结束显示 token 用量；非流式 `SendChatAsync` 仍保留可用。
 - **System Prompt 与固定输出结构**（W3-03）：请求默认带 `SystemPrompt.Default`（角色「Unity 资深工具工程师」+ 回答范围 + 硬约束 + 固定三节「`## 结论` → `## 代码`（` ```csharp ` 代码块）→ `## 注意事项`」）；窗口开关可关闭做对比（默认开启并持久化）；成功后 Console 打印结构检查结果。
@@ -55,11 +55,12 @@
 - **生成脚本保存与安全护栏**（W5-02）：「脚本生成」区新增「保存到 Assets/Editor/Generated」按钮，保存顺序固定为**护栏 → 确认 → 落盘 → 刷新**：`GeneratedScriptWriter.InspectTarget` 做两道目录护栏（只允许 `Assets/Editor/Generated/{合法类名}.cs`，拒绝绝对路径 / 盘符 / `..` / 子目录 / 非法文件名，再用 `Path.GetFullPath` 校验前缀，越界连确认框都不弹）→ `EditorUtility.DisplayDialog` 模态确认（新文件「保存」；同名文件提示「覆盖不可撤销」、按钮「覆盖保存」）→ `TrySave` 写盘（UTF-8 无 BOM、末尾补换行、自动建目录；目标已存在且未确认覆盖时拒绝）→ 成功后 `AssetDatabase.Refresh()` 触发导入编译；**不自动执行生成的脚本**，需从菜单手动运行。取消 / 拒绝 / 失败都不改磁盘，并写状态行与 Console。窗口顶部使用说明改为默认折叠的 `Foldout`、`OnGUI` 整体可纵向滚动；底部「输出」区固定自适应高度（240~520px，内部可滚动）并在末尾显示 `—— 已到最底部（输出共 N 行 / M 字符）——`。
 - **工具 Schema 与 `tool_calls` 解析**（W5-03）：`EditorToolDefinitions` 定义 4 个编辑器工具（`create_object(prefabName, name, position)` / `rename_objects(keyword, prefix)` / `set_property(name, property, value)`（`property` 为 13 项枚举：`active`、`static`、`tag`、`layer`、`position.x~z`、`rotation.x~z`、`localScale.x~z`）/ `add_component(name, component)`）的中文 description 与 JSON Schema，导出仓库根 `tools.json`（单测逐字符比对防漂移）。`LLMClient.SendChatAsync` 新增可选 `toolsJson`，传入时请求体追加 `"tools":[...],"tool_choice":"auto"`（不传时与旧请求体逐字节一致），`ParseResponse` 解析 `choices[0].message.tool_calls` 到 `LLMResult.ToolCalls`（跳过残缺项；响应 `content` 为空也成功）。窗口操作栏下方新增「工具调用」区与「仅测试选择」按钮：输入指令（如「把 Cube 改名」）→ 非流式请求 → 展示模型返回的工具名与参数 JSON（`1. rename_objects` + `{"keyword": "Cube", "prefix": "Renamed_"}`），**不执行任何场景操作**；没有返回 tool call 时提示 `finish_reason` 并把原始回复追加到输出区。
 - **本地工具执行器与多轮回调**（W5-04）：窗口「工具调用」区新增「执行 AI 操作」——模型返回 `tool_calls` 后先弹确认框（`确认执行 AI 操作`，列出每个工具名与参数 JSON，提示会改场景且可 Ctrl+Z 撤销），点「执行」后由 `ToolExecutor` 调用 Unity Editor API 真正改场景（4 个工具；每次调用合并为一个 Undo 组，Ctrl+Z 一次撤销；找不到物体 / 组件 / 预制体 / 标签或参数非法只报错不改场景），执行结果以 `{"ok","tool","message","affected"}` 作为 `role:"tool"` 消息经 `ToolConversation` 回传，模型继续请求工具或总结；最多 `ToolAgentPrompt.MaxToolRounds = 3` 轮工具调用，到上限后不带 tools 再请求一次强制总结。`LLMClient` 新增 `SendChatWithMessagesAsync(messagesJson, token, toolsJson, maxTokens)`（完整 messages 数组、与 `SendChatAsync` 共用重试循环）。工具区每条调用下方显示 `✓ / ✗` 结果行，输出区显示 `[模型第 N 轮]` / `[执行 #n]` / `[AI 总结]`；取消确认框则场景不变，停止保留已执行改动（可 Ctrl+Z 撤销）。
+- **端到端测试与失败护栏**（W5-05）：用 5 条真实自然语言指令（正常多步、单步创建、加组件、模糊指令「把场景整理一下」、错误指令「把 Wall 的 static 设为 true」）真实接口试跑并记录（5/5）；`ToolAgentPrompt.SystemPrompt` 末尾补模糊 / 错误指令护栏（指令模糊、缺少对象名或工具做不了时不猜、不调用工具，直接请用户补充）；`FormatCompletedStatus` / `FormatCompletedLog` 新增 `failedCount`——有失败调用时状态行写明「成功 X 个，失败 Y 个，失败调用未修改场景；成功的改动可 Ctrl+Z 撤销」，无失败保持原文案；`ToolExecutor.Execute` 失败或异常时用 `Undo.RevertAllDownToGroup(undoGroup)` 回滚本次 Undo 组（异常前已做的部分修改不残留、撤销栈不留空记录）；`set_property` 的 `tag` 先用 `InternalEditorUtility.tags` 校验是否已在 Tag Manager 定义（Unity 2022 赋未定义 tag 不抛异常、只打日志并静默不生效）；新增 `ToolExecutorTests` 18 个，复用 EditMode 测试运行器打开的 untitled 临时场景真实调用执行器，覆盖 4 个工具执行 / 失败不改场景 / `Undo.PerformUndo` 一次撤销整个调用 / 失败不留空 Undo 组。
 - 失败可读：超时 / 网络 / 401 / 402 / 429 / 5xx / 解析失败 / 未配置 / 取消，分类给出中文提示。
 - 自动重试：对临时性错误按 1s、2s 退避重试，最多重试 2 次（共 3 次尝试）；流式下只在**尚未输出任何内容前**失败才重试。
 - 请求可停止：请求中主按钮变为「停止」，点击后下一帧中止 UnityWebRequest 并保留已输出内容，按钮恢复后可立即再次发送；关闭窗口自动取消。
 - API Key 安全存储：环境变量 / 设置页临时 Key（仅内存）/ 仓库外本地配置三级优先，另有旧位置回退；界面只显示掩码。
-- 469 个 EditMode 测试全绿；不进入 Player 构建（仅 Editor 程序集）。
+- 489 个 EditMode 测试全绿；不进入 Player 构建（仅 Editor 程序集）。
 
 **边界与技术栈**：
 
@@ -73,7 +74,7 @@
 | 测试 | Unity Test Framework 1.1.33，EditMode 测试 |
 | 依赖说明 | `com.boxqkrtm.ide.cursor`（Cursor 集成，生成 `.slnx` + SDK-style `.csproj`）；`.cursorignore` 排除 Unity 生成目录 |
 
-**红线与规范**：见仓库根目录 [`AGENTS.md`](../AGENTS.md)（当前 v0.8）。本文档不重复红线全文，只在涉及脚本时提示注意点。
+**红线与规范**：见仓库根目录 [`AGENTS.md`](../AGENTS.md)（当前 v0.9）。本文档不重复红线全文，只在涉及脚本时提示注意点。
 
 ---
 
@@ -107,15 +108,15 @@ unity-ai-editor-assistant/
 │  │  │  ├─ ToolInvocation.cs        # W5-04：4 个工具的参数解析与校验（未知工具 / 缺参 / 类型错误 / property 枚举 / position 三元组）
 │  │  │  ├─ ToolExecutionResult.cs   # W5-04：一次工具调用结果（成功 / 失败 / 说明 / 受影响对象）与 tool 消息 JSON / ✓✗ 行 / 日志 / 统计
 │  │  │  ├─ ToolConversation.cs      # W5-04：工具多轮对话 messages（system / user / assistant(tool_calls) / tool）拼接与转义
-│  │  │  ├─ ToolAgentPrompt.cs       # W5-04：执行用 System Prompt、MaxToolRounds=3、确认框与全部状态 / 日志文案
-│  │  │  ├─ ToolExecutor.cs          # W5-04：本地工具执行器（唯一改场景入口；4 个工具、每次调用一个 Undo 组、失败不改场景）
+│  │  │  ├─ ToolAgentPrompt.cs       # W5-04：执行用 System Prompt、MaxToolRounds=3、确认框与全部状态 / 日志文案（W5-05：模糊指令护栏、失败计数文案）
+│  │  │  ├─ ToolExecutor.cs          # W5-04：本地工具执行器（唯一改场景入口；4 个工具、每次调用一个 Undo 组、失败不改场景；W5-05：失败 / 异常回滚 Undo 组、tag 预校验）
 │  │  │  ├─ CodeBlockParser.cs      # W3-05：按 ``` 围栏切分文本 / 代码块、语言显示名、标题与统计文案
 │  │  │  ├─ SseParser.cs            # SSE 增量解析（字节缓冲 → Delta / Done 事件，纯逻辑）
 │  │  │  └─ SseDownloadHandler.cs   # DownloadHandlerScript：收字节 → 喂解析器 → 事件入队
 │  │  └─ UI/                        # EditorWindow 面板
-│  │     ├─ AIAssistantWindow.cs           # 聊天窗口 Window/AI 助手（含审查输入区、审查请求、审查结果列表与定位、报告导出与复制、工具调用区（W5-03 仅测试选择 / W5-04 确认后执行 + 结果回传）、脚本生成 / 保存确认与代码预览、代码块渲染与复制）
+│  │     ├─ AIAssistantWindow.cs           # 聊天窗口 Window/AI 助手（含审查输入区、审查请求、审查结果列表与定位、报告导出与复制、工具调用区（W5-03 仅测试选择 / W5-04 确认后执行 + 结果回传 / W5-05 失败计数）、脚本生成 / 保存确认与代码预览、代码块渲染与复制）
 │  │     └─ AIAssistantSettingsWindow.cs   # 设置窗口 Window/AI 助手设置
-│  ├─ Tests/Editor/                 # EditMode 测试（469 个）
+│  ├─ Tests/Editor/                 # EditMode 测试（489 个）
 │  │  ├─ LLMClientTests.cs          # 26 个：请求体（含 stream:true / System Prompt / tools / 多轮 messages）/ 响应解析（含 tool_calls）/ 错误体提取
 │  │  ├─ LLMConfigTests.cs          # 3 个：配置文件读取与校验
 │  │  ├─ LLMErrorHandlingTests.cs   # 16 个：状态码 / 中文提示 / 网络错误 / 重试判定
@@ -137,7 +138,8 @@ unity-ai-editor-assistant/
 │  │  ├─ ToolCallTests.cs           # 17 个：构造归一 / 内联与列表文案 / 选择状态与日志 / 无 tool call 与空指令文案
 │  │  ├─ ToolInvocationTests.cs     # 25 个：4 个工具参数解析 / 未知工具与缺参 / 类型与枚举错误 / position 校验 / 字符串转义
 │  │  ├─ ToolExecutionResultTests.cs # 10 个：tool 消息 JSON / 转义 / ✓✗ 行 / 日志 / 成功失败统计
-│  │  ├─ ToolConversationTests.cs   # 18 个：system / user / assistant(tool_calls) / tool 消息拼接 / id 兜底 / 替换 system / 确认框文案
+│  │  ├─ ToolConversationTests.cs   # 20 个：system / user / assistant(tool_calls) / tool 消息拼接 / id 兜底 / 替换 system / 确认框文案 / W5-05 模糊指令护栏与失败计数文案
+│  │  ├─ ToolExecutorTests.cs       # 18 个：在测试运行器临时场景真实调用 ToolExecutor——4 工具执行 / 失败不改场景 / Undo 一次撤销 / 失败不留空 Undo 组
 │  │  └─ AIAssistantWindowTests.cs  # 24 个：主按钮（5）+ 停止文案（2）+ 上下文日志（3）+ 复制日志（2）+ 审查日志与提示文案（9）+ 输出区底部提示（3）
 │  ├─ Scripts/Test/BadExample.cs    # W4-01/W4-04：代码审查评测用埋雷脚本（26 行，4 个雷；W4-04 已去掉答案注释；运行时程序集）
 │  └─ Scenes/SampleScene.unity      # 默认场景（未使用）
@@ -166,8 +168,9 @@ unity-ai-editor-assistant/
 │     ├─ W5-01-gen-script-notes.md       # W5-01 自然语言生成 Editor 脚本：Prompt / 解析 / 截断修正、试跑记录与边界
 │     ├─ W5-02-save-guard-notes.md       # W5-02 生成脚本写入文件与安全护栏：目录护栏 / 确认框 / 落盘 / 界面修正与边界
 │     ├─ W5-03-tool-schema-notes.md      # W5-03 工具 Schema 与 tool_calls 解析：4 个工具 / 请求体与解析 / 试跑记录与边界
-│     └─ W5-04-tool-executor-notes.md    # W5-04 本地工具执行器与多轮回调：参数解析 / 4 个工具执行与 Undo / 多轮 messages / 试跑与边界
-├─ AGENTS.md                        # 项目约定 v0.8（AI 协作前必读；§9 评测基线）
+│     ├─ W5-04-tool-executor-notes.md    # W5-04 本地工具执行器与多轮回调：参数解析 / 4 个工具执行与 Undo / 多轮 messages / 试跑与边界
+│     └─ W5-05-e2e-failure-notes.md      # W5-05 端到端测试与失败护栏：5 条指令试跑、模糊指令护栏、失败回滚 Undo 组、tag 预校验、ToolExecutorTests
+├─ AGENTS.md                        # 项目约定 v0.9（AI 协作前必读；§9 评测基线）
 ├─ README.md                        # 仓库说明与入口
 ├─ tools.json                       # W5-03：4 个工具 Schema 的缩进版导出（由 EditorToolDefinitions.BuildToolsJsonFileContent 生成，单测比对防漂移）
 ├─ .gitignore                       # 忽略 Library/Temp/Logs/UserSettings 等与导出 / 生成产物
@@ -181,7 +184,7 @@ unity-ai-editor-assistant/
 ## 4. 改动时间线（从建项开始）
 
 > 日期均为**实际提交日期**（与八周计划表里的「计划周日期」不同：第 2 周提前在 12-21 ~ 12-22 完成）。  
-> 统计：截至 `e70a9cf` 共 53 次提交（第 1 周 8 次 + 第 2 周前环境准备 3 次 + 第 2 周 10 次 + 文档与口径 2 次 + W3-01 2 次 + W3-02 2 次 + W3-03 2 次 + W3-04 2 次 + W3-05 2 次 + W3-06 1 次 + W4-01 2 次 + W4-02 2 次 + W4-03 2 次 + W4-04 2 次 + W4-05 2 次 + W4-06 2 次 + W4-06 收尾 1 次 + W4-06 统计收尾 1 次 + W5-01 1 次 + W5-01 文档同步 1 次 + W5-02 1 次 + W5-03 1 次 + W5-04 1 次）；其后本次 W5-04 文档同步提交 1 次不计入该口径。
+> 统计：截至 `5bec679` 共 57 次提交（git 实际计数；第 1 周 8 次 + 第 2 周前环境准备 3 次 + 第 2 周 10 次 + 文档与口径 2 次 + W3-01 2 次 + W3-02 2 次 + W3-03 2 次 + W3-04 2 次 + W3-05 2 次 + W3-06 1 次 + W4-01 2 次 + W4-02 2 次 + W4-03 2 次 + W4-04 2 次 + W4-05 2 次 + W4-06 2 次 + W4-06 收尾 1 次 + W4-06 统计收尾 1 次 + W5-01 1 次 + W5-01 文档同步 1 次 + W5-02 1 次 + W5-03 1 次 + W5-04 1 次 + W5-04 文档同步 1 次 + W5-05 1 次，明细合计 55 次、另 2 次为早期明细遗漏，以 git 计数 57 次为准）；其后本次 W5-05 文档同步提交 1 次不计入该口径。
 
 ### 4.1 总览
 
@@ -193,7 +196,7 @@ unity-ai-editor-assistant/
 | 本文档与口径 | 2026-12-22 | 2 | 新增 `docs/ARCHITECTURE.md` 并同步入口；周复盘模板不再统计工时 |
 | 第 3 周（交互升级，完成） | 2026-12-25 ~ 12-26 | 11 | W3-01 SSE 流式输出（`SseParser`、`SseDownloadHandler`、`SendChatStreamAsync`、逐字显示，测试 40 → 53）；W3-02 停止按钮与请求取消（主按钮「发送 / 停止 / 正在停止…」切换、停止耗时日志，测试 53 → 60）；W3-03 System Prompt 与固定输出结构（`SystemPrompt` 常量 + 请求体 system 消息 + 窗口开关与结构检查，测试 60 → 69）；W3-04 上下文打包（`ContextPacker` 读取选中脚本、8k 预算截断 + 换行回退、token 粗估、拼到 user message 前、窗口状态提示与截断警告，测试 69 → 96）；W3-05 代码块渲染与一键复制（`CodeBlockParser` 围栏分段、等宽自动折行 + helpBox + 标题栏 + 复制按钮、未闭合块可复制，测试 96 → 116）；W3-06 第 3 周复盘 `docs/weekly/week3.md` 与 `AGENTS.md` v0.3 |
 | 第 4 周（代码审查，完成） | 2026-12-29 | 13 | W4-01 审查输入准备（`ScriptReviewInput` 读取选中 `.cs` 全文、行号前缀文本、行数与字符统计、窗口「审查输入」区与「审查选中脚本」按钮 / 菜单入口、`ContextPacker` 抽共用读取、`BadExample.cs` 埋雷素材，测试 116 → 146）；W4-02 审查 Prompt 与输出 Schema（`ReviewPrompt` 六类审查项 + JSON 数组 Schema、`CodeReviewResult` / `ReviewSeverity` 归一与排序、`ReviewResultParser` 容错解析与失败降级、窗口接入审查请求与统计日志，测试 146 → 211）；W4-03 审查结果列表 UI 与定位（`ReviewIssueLocator` 行号钳制 + 卡片 / 剪贴板 / 日志文案 + `AssetDatabase.OpenAsset` 跳行、窗口「审查结果」区可点击卡片 + 定位 / 复制 + 降级 / 0 条 / 审查中状态，测试 211 → 247）；W4-04 埋雷脚本评测（`BadExample.cs` 去掉答案注释，5 次审查 4/4 雷全检出、平均检出率 100%、误报 0、行号 100%、记录 `W4-04-eval-record.md`）；W4-05 导出审查报告与问题清单（`ReviewReportBuilder` / `ReviewReportWriter`、窗口「导出报告 (.md)」「复制报告」「复制问题清单」、测试 247 → 280）；W4-06 第 4 周复盘（`docs/weekly/week4.md` 量化数据 + `AGENTS.md` v0.4 新增 §9 评测基线与已知坑）；W4-06 收尾（`e831318` 补全 §4.7 第 4 周 7 条文档 / 复盘提交行、校正 4 条提交时间并更新进度标记） |
-| 第 5 周（脚本生成，进行中） | 2026-12-29 ~ 12-30 | 5 | W4-06 统计收尾（`068d0f6` 对齐提交数统计、补全第 3 周 6 条缺失提交与「文档与口径」记录）；W5-01 自然语言生成 Editor 脚本（`ScriptGenerationPrompt` / `GeneratedScriptResult` / `GeneratedScriptParser`、`LLMResult.FinishReason` 与 `SendChatStreamAsync` 的 `maxTokens`、窗口「生成脚本」按钮与「脚本生成」结果区（类名 / 保存路径 / 五项检查 / 逐行代码预览 / 复制脚本 / 同名提醒）、`finish_reason=length` 与大括号不配平判失败，测试 280 → 339）；W5-01 文档同步（`923c481`：ARCHITECTURE / 练习记录 / README / `AGENTS.md` v0.5）；W5-02 生成脚本保存与目录护栏（`GeneratedScriptWriter` 两道目录护栏 + 覆盖保护、窗口「保存到 Assets/Editor/Generated」与确认框、`SaveGeneratedScript`、`GeneratedScriptParser` 文案更新；同时修正窗口顶部说明折叠 + 外层滚动 + 输出区固定高度与「已到最底部」提示，测试 339 → 361）；W5-03 工具 Schema 与 `tool_calls` 解析（`EditorToolDefinition` / `EditorToolDefinitions` / `ToolCall`、仓库根 `tools.json`、`LLMClient` 支持 `tools` / `tool_choice` 并解析 `tool_calls`、窗口「工具调用（只选择，不执行）」区与「测试工具选择」按钮，测试 361 → 411）；W5-04 本地工具执行器与多轮回调（`ToolArguments` / `ToolInvocation` / `ToolExecutionResult` / `ToolConversation` / `ToolAgentPrompt` / `ToolExecutor`、`LLMClient.SendChatWithMessagesAsync` 与 `BuildMessagesRequestBody`、窗口「执行 AI 操作」确认框 + 多轮循环 + 结果回传 + 最多 3 轮后强制总结，测试 411 → 469） |
+| 第 5 周（脚本生成，进行中） | 2026-12-29 ~ 12-31 | 10 | W4-06 统计收尾（`068d0f6` 对齐提交数统计、补全第 3 周 6 条缺失提交与「文档与口径」记录）；W5-01 自然语言生成 Editor 脚本（`ScriptGenerationPrompt` / `GeneratedScriptResult` / `GeneratedScriptParser`、`LLMResult.FinishReason` 与 `SendChatStreamAsync` 的 `maxTokens`、窗口「生成脚本」按钮与「脚本生成」结果区（类名 / 保存路径 / 五项检查 / 逐行代码预览 / 复制脚本 / 同名提醒）、`finish_reason=length` 与大括号不配平判失败，测试 280 → 339）；W5-01 文档同步（`923c481`：ARCHITECTURE / 练习记录 / README / `AGENTS.md` v0.5）；W5-02 生成脚本保存与目录护栏（`GeneratedScriptWriter` 两道目录护栏 + 覆盖保护、窗口「保存到 Assets/Editor/Generated」与确认框、`SaveGeneratedScript`、`GeneratedScriptParser` 文案更新；同时修正窗口顶部说明折叠 + 外层滚动 + 输出区固定高度与「已到最底部」提示，测试 339 → 361）；W5-03 工具 Schema 与 `tool_calls` 解析（`EditorToolDefinition` / `EditorToolDefinitions` / `ToolCall`、仓库根 `tools.json`、`LLMClient` 支持 `tools` / `tool_choice` 并解析 `tool_calls`、窗口「工具调用（只选择，不执行）」区与「测试工具选择」按钮，测试 361 → 411）；W5-04 本地工具执行器与多轮回调（`ToolArguments` / `ToolInvocation` / `ToolExecutionResult` / `ToolConversation` / `ToolAgentPrompt` / `ToolExecutor`、`LLMClient.SendChatWithMessagesAsync` 与 `BuildMessagesRequestBody`、窗口「执行 AI 操作」确认框 + 多轮循环 + 结果回传 + 最多 3 轮后强制总结，测试 411 → 469）；W5-04 文档同步（`b105251`：ARCHITECTURE / 练习记录 / README / `AGENTS.md` v0.8）；W5-05 端到端测试与失败护栏（`ToolAgentPrompt` 模糊指令护栏 + 完成文案失败计数、`ToolExecutor` 失败 / 异常回滚 Undo 组与 `tag` 预校验、`ToolExecutorTests` 18 个真实调用执行器，测试 469 → 489） |
 
 ### 4.2 建项与第 1 周（2026-12-17 ~ 12-19）
 
@@ -296,10 +299,11 @@ unity-ai-editor-assistant/
 | `60873b5` | 12-30 16:58 | W5-03 | 工具 Schema 与 `tool_calls` 解析（只选择，不执行）：新增 `EditorToolDefinition.cs`（`ToolParameter` 参数 Schema 子集：`String` / `EnumString` / `NumberArray` 工厂、`EnumValues` / `ItemType` / `MinItems` / `MaxItems`；`EditorToolDefinition` 工具名 / 说明 / 参数列表、重复参数名校验、`FindParameter` / `GetRequiredParameterNames`）；新增 `EditorToolDefinitions.cs`（4 个工具 `create_object(prefabName, name, position)` / `rename_objects(keyword, prefix)` / `set_property(name, property, value)`（`SetPropertyNames` 13 项枚举）/ `add_component(name, component)` 的中文 description 与 Schema、`SystemPrompt`、`NamesText` / `Find`、紧凑 `BuildToolsJson()` 与缩进 `BuildToolsJson(pretty)` / `BuildToolsJsonFileContent()`、`EscapeJsonString`）；新增 `ToolCall.cs`（`Id` / `Name` / `ArgumentsJson` + `FormatInline` / `FormatCallsInline` / `FormatNames` / 选择状态 / 日志 / 输出区摘要 / 请求日志 / 无 tool call / 空指令文案）；仓库根新增 `tools.json`（缩进版 4 工具，5,416 字节 / 4,026 字符，单测逐字符比对防漂移）；`LLMResult` 新增 `ToolCalls` / `HasToolCalls`（`Success` 增加 `toolCalls` 可选参数，`Failure` 为空数组，`WithAttempts` 保留）；`LLMClient.SendChatAsync` 新增可选 `toolsJson`，`BuildRequestBody(..., toolsJson)` 在闭合括号前追加 `"tools":[...],"tool_choice":"auto"`（不传时与旧请求体逐字节一致），`ParseResponse` 解析 `choices[0].message.tool_calls` 经 `MapToolCalls` 映射为 `ToolCall[]`（跳过残缺项），请求 DTO 与响应 DTO 拆分（`ResponseMessage` / `ToolCallDto` / `ToolCallFunctionDto`），请求成功日志追加 `tool_calls=N（…）`；窗口新增「工具调用（W5-03：只选择，不执行）」区 `DrawToolCallArea` + 「测试工具选择」按钮 + `SelectTool` / `SelectToolAsync`（非流式，只展示工具名与参数 JSON，不执行）、`ResetToolCallState` 接入新请求与 `Clear()`，顶部流程提示与折叠说明补 W5-03；新增 `EditorToolDefinitionsTests` 23 + `ToolCallTests` 17 + `LLMClientTests` 10（累计 411）；记录见 `docs/practice/W5-03-tool-schema-notes.md` | `EditorToolDefinition.cs`、`EditorToolDefinitions.cs`、`ToolCall.cs`、`LLMClient.cs`、`LLMResult.cs`、`AIAssistantWindow.cs`、`EditorToolDefinitionsTests.cs`、`ToolCallTests.cs`、`LLMClientTests.cs`、`tools.json`、`docs/practice/W5-03-tool-schema-notes.md` |
 
 | `e70a9cf` | 12-30 17:21 | W5-04 | 本地工具执行器与多轮回调：新增 `ToolArguments.cs`（手写最小 JSON 解析：对象 / 数组 / 转义 / 数字 / 布尔；`TryParse`、`Contains`、`TryGetScalarString`（字符串 / 数字 / 布尔转文本）、`TryGetNumberArray`（固定长度、元素可为数字字符串）、`FormatNumber`）；新增 `ToolInvocation.cs`（`ToolKind` 枚举 + `TryParse` 按 `EditorToolDefinitions` 同名参数与 13 项枚举校验 4 个工具，未知工具 / 缺参 / 空值 / 类型错误 / `position` 长度与元素非法 / 非法枚举统一返回中文原因）；新增 `ToolExecutionResult.cs`（`Ok` / `Fail`、`ToToolMessageContent` 生成 `{"ok","tool","message","affected"}`、`FormatLine` ✓/✗、`FormatLog`、`FormatSummary` 成功 / 失败统计）；新增 `ToolConversation.cs`（多轮 messages：system / user / assistant(`tool_calls`) / tool；`EffectiveCallId` 缺失 id 用 `call_N` 兜底；`arguments` 二次转义；`ToMessagesJson(systemPromptOverride)` 支持替换 system 用于强制总结）；新增 `ToolAgentPrompt.cs`（执行用 `SystemPrompt`：未完成继续调用工具、完成再总结；`SummaryInstruction`；`MaxToolRounds = 3`；确认框标题 / 按钮 / `FormatConfirmMessage` 与全部状态、日志文案）；新增 `ToolExecutor.cs`（唯一改场景入口：`create_object` 内置几何体或 `Assets/` 预制体、`rename_objects` 遍历激活场景（含未激活）按包含关键字加前缀并跳过已带前缀、`set_property` 13 项属性（布尔 / 标签 / 层 / 位置 / 旋转 / 缩放）、`add_component` 反射按类名查找组件且已存在不重复添加；每次调用 `IncrementCurrentGroup` + `CollapseUndoOperations` 合成一个 Undo 组，创建用 `RegisterCreatedObjectUndo`、改名 / 属性用 `RecordObject`、组件用 `Undo.AddComponent`；找不到对象 / 组件 / 预制体 / 标签或参数非法只报错不改场景）；`LLMClient` 抽出 `SendRequestWithRetryAsync` 共用重试循环，新增 `SendChatWithMessagesAsync` 与 `BuildMessagesRequestBody`（完整 messages + 可选 tools）；窗口「工具调用」区标题改「W5-04：确认后执行 + 结果回传」，新增「执行 AI 操作」按钮与 `RunToolAgentAsync`（每轮 `DisplayDialog` 确认 → `ToolExecutor.Execute` → `AddAssistantToolCalls` + `AddToolResult` 回传 → 继续 / 总结；到上限不带 tools 强制总结；保留「仅测试选择」），每条调用下方显示执行结果行，新增字段 `_lastToolResults` / `_isRunningToolAgent`；新增 `ToolInvocationTests` 25 + `ToolExecutionResultTests` 10 + `ToolConversationTests` 18 + `LLMClientTests` 5（累计 469）；记录见 `docs/practice/W5-04-tool-executor-notes.md` | `ToolArguments.cs`、`ToolInvocation.cs`、`ToolExecutionResult.cs`、`ToolConversation.cs`、`ToolAgentPrompt.cs`、`ToolExecutor.cs`、`LLMClient.cs`、`AIAssistantWindow.cs`、`LLMClientTests.cs`、`ToolInvocationTests.cs`、`ToolExecutionResultTests.cs`、`ToolConversationTests.cs`、`docs/practice/W5-04-tool-executor-notes.md` |
+| `5bec679` | 12-31 16:50 | W5-05 | 端到端测试与失败护栏：`ToolAgentPrompt.SystemPrompt` 末尾补模糊 / 错误指令护栏（指令模糊、缺少对象名或工具做不了时不猜、不调用工具、直接请用户补充）；`FormatCompletedStatus` / `FormatCompletedLog` 新增可选 `failedCount`（有失败时状态行写「成功 X 个，失败 Y 个，失败调用未修改场景；成功的改动可 Ctrl+Z 撤销」，无失败保持原文案）；`AIAssistantWindow.RunToolAgentAsync` 统计 `failedCount` 并传入完成状态与日志；`ToolExecutor.Execute` 失败或异常时 `RollbackUndoGroup`（`Undo.RevertAllDownToGroup`）回滚本次 Undo 组（部分修改不残留、失败不留空撤销记录），异常文案改为「已回滚本次改动，场景未修改」；`ExecuteSetProperty` 的 `tag` 改为先用 `IsTagDefined`（`UnityEditorInternal.InternalEditorUtility.tags`）校验（Unity 2022 赋未定义 tag 不抛异常只打日志并静默不生效），保留 `UnityException` 兜底；新增 `ToolExecutorTests` 18 个（复用 EditMode 测试运行器打开的 untitled 临时场景真实调用 `ToolExecutor`：4 工具执行 / 失败不改场景 / `Undo.PerformUndo` 一次撤销 / 失败不留空 Undo 组；TearDown 只销毁测试新增根物体 + `Undo.ClearAll()`），`ToolConversationTests` 新增 2 个（累计 489）；真实接口 5 条指令 5/5；记录见 `docs/practice/W5-05-e2e-failure-notes.md` | `ToolAgentPrompt.cs`、`AIAssistantWindow.cs`、`ToolExecutor.cs`、`ToolConversationTests.cs`、`ToolExecutorTests.cs`、`ToolExecutorTests.cs.meta` |
 
-> 文档同步提交（`docs/ARCHITECTURE.md`、`docs/practice/W5-04-tool-executor-notes.md`、`README.md`、`AGENTS.md`）紧随 `e70a9cf` 之后；上方统计口径截至 `e70a9cf`，不含该文档提交。
+> 文档同步提交（`docs/ARCHITECTURE.md`、`docs/practice/W5-05-e2e-failure-notes.md`、`README.md`、`AGENTS.md`）紧随 `5bec679` 之后；上方统计口径截至 `5bec679`，不含该文档提交。
 
-**这一阶段要解决什么**：第 5 周起从「读代码 / 评代码」走到「写工具」——用户一句需求就要得到一个**完整、可编译、带菜单入口、改东西先确认并支持撤销**的 Unity Editor 工具脚本。W5-01 只做前半段「生成 → 校验 → 显示 → 复制」，刻意不落盘：模型生成只是候选，先让用户看全、看明白、能复制出来编译，再在 W5-02 加保存确认与目录护栏。三个任务的输出契约完全不同，所以不复用 `SystemPrompt.Default`（三节 Markdown）或 `ReviewPrompt.System`（纯 JSON 数组），而是单独写 `ScriptGenerationPrompt.System`（只输出一个 ```csharp 代码块），并把 `AGENTS.md` 红线 3「不自动执行」写进 Prompt（确认框 + Undo）。解析侧 `GeneratedScriptParser` 与 `ReviewResultParser` 同一思路：模型输出只是候选，程序负责收卷——不管有没有围栏、带多少解释文字都能提出代码，按同一组 Prompt 规则做五项静态检查（using / `using UnityEngine;` / `using UnityEditor;` / `[MenuItem]` / 无占位符），类名与建议保存路径只接受合法 C# 标识符（防路径越界），失败 / 无 `class` / 大括号不配平都返回中文原因并保留原始回复。实现中遇到一个关键问题：默认 `max_tokens=1024` 时较长的工具脚本会在代码中间被截断（`finish_reason = "length"`），但旧代码仍按成功解析并显示，用户看到的是「显示不全、复制出来明显错误」的半截脚本——修正为：`LLMResult` 暴露 `FinishReason`、生成请求单独传 `max_tokens=4096`、截断或大括号不配平直接判失败不展示 / 不复制；同时把代码预览从「整段文字 + 固定估算高度」改为**逐行绘制**（每行高度由 IMGUI 按实际宽度计算），彻底避免窄窗口 / 中文折行时末尾被裁且滚不到。真实接口试跑 3 个需求（`BatchRenameTool` 89 行 / `CreateCommonFoldersTool` 88 行 / `MissingScriptScanner` 113 行）全部检查通过且离线编译 0 error / 0 warning；超长综合需求 `max_tokens=4096` 完整输出 371 行（`finish_reason=stop`），1024 时截断并按失败处理；测试 280 → 339。W5-02 再把「生成结果」变成「可用的工具文件」，同时守住红线 3：新增 `GeneratedScriptWriter` 作为生成流程**唯一写盘点**，`InspectTarget` 做两道目录护栏（字符串层拒绝绝对路径 / 盘符 / `..` / 子目录 / 非法文件名，`Path.GetFullPath` 解析层确认仍在 `Assets/Editor/Generated/` 下，越界路径连确认框都不弹），`TrySave` 在目标已存在且未显式允许覆盖时拒绝（不静默覆盖），UTF-8 无 BOM、末尾补换行、自动建目录；窗口「保存到 Assets/Editor/Generated」按「护栏 → `EditorUtility.DisplayDialog` 确认（同名文件提示覆盖不可撤销、主按钮「覆盖保存」）→ 落盘 → `AssetDatabase.Refresh()`」顺序执行，**不自动执行生成的脚本**，确认框与状态行都写明需从菜单手动运行。实现中按九思反馈修了两处界面问题：顶部约 1,200 字符的使用说明在 440 宽窗口占 500px+，把「脚本生成」区（含保存按钮）挤出可见范围 → 改为默认折叠的 `Foldout` + 一行流程提示，并给 `OnGUI` 整体套外层纵向滚动；底部「输出」区靠 `ExpandHeight` 分剩余高度，被上方内容压到接近 0 → 改用固定自适应高度 `Clamp(窗高 × 0.45, 240, 520)`（内部仍可滚动）并在末尾加「—— 已到最底部（输出共 N 行 / M 字符）——」提示。测试 339 → 361（`GeneratedScriptWriterTests` 19 + `AIAssistantWindowTests` 3）。W5-03 再往「Agent 循环」迈第一步，但**刻意只做「选择」不做「执行」**：Tool Calling 的本质是模型只返回「调用哪个工具 + 参数」的结构化 JSON，执行权在本地；先用 `EditorToolDefinition` / `EditorToolDefinitions` 把 4 个编辑器工具（`create_object` / `rename_objects` / `set_property` / `add_component`）写成中文 description + JSON Schema（`set_property` 的 `property` 用 13 项枚举约束、`position` 用固定 3 个 number 约束），并导出 `tools.json` 给人评审、用单测逐字符比对钉住代码与文件；`LLMClient` 侧只给非流式 `SendChatAsync` 加可选 `toolsJson`，请求体在闭合括号前拼 `"tools":[...],"tool_choice":"auto"`（不传时与旧请求体逐字节一致，测试锁定），响应解析把 `choices[0].message.tool_calls` 映射为 `ToolCall` 并跳过残缺项——踩点：`JsonUtility` 不支持嵌套原始 JSON 也不支持多态，所以 tools 字段用字符串拼接、响应 DTO 与请求 DTO 拆开（`ResponseMessage` 才有 `tool_calls`，`ChatMessage` 不能加字段）；模型返回的 `arguments` 是「JSON 字符串」，要再解析一次才是参数对象（留给 W5-04）；Tool Calling 响应 `content` 为空、`finish_reason = "tool_calls"`，成功判定不能依赖 `content` 非空。窗口「工具调用（只选择，不执行）」区把「模型选得对不对」做成可见验收：输入「把 Cube 改名」点「测试工具选择」显示 `1. rename_objects` 与参数 JSON，场景不变；真实接口两轮 5 条指令（含 5 个工具各至少一次）均 5/5 返回预期 tool call。测试 361 → 411（`EditorToolDefinitionsTests` 23 + `ToolCallTests` 17 + `LLMClientTests` 10）。
+**这一阶段要解决什么**：第 5 周起从「读代码 / 评代码」走到「写工具」——用户一句需求就要得到一个**完整、可编译、带菜单入口、改东西先确认并支持撤销**的 Unity Editor 工具脚本。W5-01 只做前半段「生成 → 校验 → 显示 → 复制」，刻意不落盘：模型生成只是候选，先让用户看全、看明白、能复制出来编译，再在 W5-02 加保存确认与目录护栏。三个任务的输出契约完全不同，所以不复用 `SystemPrompt.Default`（三节 Markdown）或 `ReviewPrompt.System`（纯 JSON 数组），而是单独写 `ScriptGenerationPrompt.System`（只输出一个 ```csharp 代码块），并把 `AGENTS.md` 红线 3「不自动执行」写进 Prompt（确认框 + Undo）。解析侧 `GeneratedScriptParser` 与 `ReviewResultParser` 同一思路：模型输出只是候选，程序负责收卷——不管有没有围栏、带多少解释文字都能提出代码，按同一组 Prompt 规则做五项静态检查（using / `using UnityEngine;` / `using UnityEditor;` / `[MenuItem]` / 无占位符），类名与建议保存路径只接受合法 C# 标识符（防路径越界），失败 / 无 `class` / 大括号不配平都返回中文原因并保留原始回复。实现中遇到一个关键问题：默认 `max_tokens=1024` 时较长的工具脚本会在代码中间被截断（`finish_reason = "length"`），但旧代码仍按成功解析并显示，用户看到的是「显示不全、复制出来明显错误」的半截脚本——修正为：`LLMResult` 暴露 `FinishReason`、生成请求单独传 `max_tokens=4096`、截断或大括号不配平直接判失败不展示 / 不复制；同时把代码预览从「整段文字 + 固定估算高度」改为**逐行绘制**（每行高度由 IMGUI 按实际宽度计算），彻底避免窄窗口 / 中文折行时末尾被裁且滚不到。真实接口试跑 3 个需求（`BatchRenameTool` 89 行 / `CreateCommonFoldersTool` 88 行 / `MissingScriptScanner` 113 行）全部检查通过且离线编译 0 error / 0 warning；超长综合需求 `max_tokens=4096` 完整输出 371 行（`finish_reason=stop`），1024 时截断并按失败处理；测试 280 → 339。W5-02 再把「生成结果」变成「可用的工具文件」，同时守住红线 3：新增 `GeneratedScriptWriter` 作为生成流程**唯一写盘点**，`InspectTarget` 做两道目录护栏（字符串层拒绝绝对路径 / 盘符 / `..` / 子目录 / 非法文件名，`Path.GetFullPath` 解析层确认仍在 `Assets/Editor/Generated/` 下，越界路径连确认框都不弹），`TrySave` 在目标已存在且未显式允许覆盖时拒绝（不静默覆盖），UTF-8 无 BOM、末尾补换行、自动建目录；窗口「保存到 Assets/Editor/Generated」按「护栏 → `EditorUtility.DisplayDialog` 确认（同名文件提示覆盖不可撤销、主按钮「覆盖保存」）→ 落盘 → `AssetDatabase.Refresh()`」顺序执行，**不自动执行生成的脚本**，确认框与状态行都写明需从菜单手动运行。实现中按九思反馈修了两处界面问题：顶部约 1,200 字符的使用说明在 440 宽窗口占 500px+，把「脚本生成」区（含保存按钮）挤出可见范围 → 改为默认折叠的 `Foldout` + 一行流程提示，并给 `OnGUI` 整体套外层纵向滚动；底部「输出」区靠 `ExpandHeight` 分剩余高度，被上方内容压到接近 0 → 改用固定自适应高度 `Clamp(窗高 × 0.45, 240, 520)`（内部仍可滚动）并在末尾加「—— 已到最底部（输出共 N 行 / M 字符）——」提示。测试 339 → 361（`GeneratedScriptWriterTests` 19 + `AIAssistantWindowTests` 3）。W5-03 再往「Agent 循环」迈第一步，但**刻意只做「选择」不做「执行」**：Tool Calling 的本质是模型只返回「调用哪个工具 + 参数」的结构化 JSON，执行权在本地；先用 `EditorToolDefinition` / `EditorToolDefinitions` 把 4 个编辑器工具（`create_object` / `rename_objects` / `set_property` / `add_component`）写成中文 description + JSON Schema（`set_property` 的 `property` 用 13 项枚举约束、`position` 用固定 3 个 number 约束），并导出 `tools.json` 给人评审、用单测逐字符比对钉住代码与文件；`LLMClient` 侧只给非流式 `SendChatAsync` 加可选 `toolsJson`，请求体在闭合括号前拼 `"tools":[...],"tool_choice":"auto"`（不传时与旧请求体逐字节一致，测试锁定），响应解析把 `choices[0].message.tool_calls` 映射为 `ToolCall` 并跳过残缺项——踩点：`JsonUtility` 不支持嵌套原始 JSON 也不支持多态，所以 tools 字段用字符串拼接、响应 DTO 与请求 DTO 拆开（`ResponseMessage` 才有 `tool_calls`，`ChatMessage` 不能加字段）；模型返回的 `arguments` 是「JSON 字符串」，要再解析一次才是参数对象（留给 W5-04）；Tool Calling 响应 `content` 为空、`finish_reason = "tool_calls"`，成功判定不能依赖 `content` 非空。窗口「工具调用（只选择，不执行）」区把「模型选得对不对」做成可见验收：输入「把 Cube 改名」点「测试工具选择」显示 `1. rename_objects` 与参数 JSON，场景不变；真实接口两轮 5 条指令（含 5 个工具各至少一次）均 5/5 返回预期 tool call。测试 361 → 411（`EditorToolDefinitionsTests` 23 + `ToolCallTests` 17 + `LLMClientTests` 10）。W5-05 把「能跑」推进到「可交付」：先用 5 条真实自然语言指令（含模糊指令「把场景整理一下」与错误指令「把 Wall 的 static 设为 true」）在窗口里端到端试跑并逐条记录，再针对暴露出的缺口加护栏——System Prompt 末尾明确「指令模糊、缺少对象名或工具做不了时不要猜、不要调工具，直接请用户补充」；执行器失败或异常时用 `Undo.RevertAllDownToGroup` 回滚本次 Undo 组（异常前已做的部分修改不残留、失败调用不在撤销栈留下空记录）；完成状态行与日志在有失败调用时写明「成功 X 个，失败 Y 个，失败调用未修改场景」；`set_property` 的 `tag` 改为先用 `InternalEditorUtility.tags` 校验（Unity 2022 赋未定义 tag 不抛异常，只打日志并静默不生效，单靠 catch 会误报成功）。同时新增 `ToolExecutorTests` 18 个直接在 EditMode 测试运行器的临时场景里真实调用执行器：踩到「运行器先打开了未保存的 untitled 临时场景，再调 `EditorSceneManager.NewScene(..., Additive)` 会抛 `InvalidOperationException`」的坑，改为复用运行器场景并在 TearDown 只销毁测试新增物体 + `Undo.ClearAll()`；测试 469 → 489。
 
 ---
 
@@ -350,7 +354,7 @@ unity-ai-editor-assistant/
 │                                  ToolExecutionResult.cs + ToolConversation.cs + ToolAgentPrompt.cs │
 │                                  W5-04 结果与回传 JSON / 多轮 messages / 执行 Prompt 与文案      │
 │                                  ToolExecutor.cs                                              │
-│                                  W5-04 本地工具执行器：唯一改场景入口（4 工具 / Undo / 失败不改） │
+│                                  W5-04 本地工具执行器：唯一改场景入口（4 工具 / Undo / 失败回滚） │
 └───────────────┬───────────────────────────────────────────────────────────────────────────────┘
                 │ HTTPS POST {baseUrl}/chat/completions（Bearer 放请求头，不写日志）
                 ▼
@@ -400,8 +404,8 @@ unity-ai-editor-assistant/
 | `ToolInvocation` | W5-04 参数校验（纯 `System.*`）：`ToolKind` 枚举 + `TryParse(call, out invocation, out error)` 按 `EditorToolDefinitions` 同一套参数名与 13 项枚举校验 4 个工具，统一返回中文原因 | 不改场景、不发请求、不碰 UI；执行委托 `ToolExecutor` |
 | `ToolExecutionResult` | W5-04 一次工具调用结果（纯 `System.*`）：`CallId` / `ToolName` / `Success` / `Message` / `Affected`、`Ok` / `Fail`、`ToToolMessageContent()`（回传模型的 tool 消息 JSON）、`FormatLine` ✓/✗、`FormatLog`、`FormatSummary` | 不改场景、不碰 UI |
 | `ToolConversation` | W5-04 多轮工具对话 messages（纯 `System.*`）：`system` / `user` / `assistant(tool_calls)` / `tool` 消息拼接与转义、`EffectiveCallId` 兜底 id、`ToMessagesJson(systemPromptOverride)` 替换 system、`MessageCount` | 不发请求、不执行工具、不碰 UI |
-| `ToolAgentPrompt` | W5-04 执行阶段文案（纯函数）：`SystemPrompt`（未完成继续调用工具、完成再总结）、`SummaryInstruction`、`MaxToolRounds = 3`、确认框标题 / 按钮 / `FormatConfirmMessage`、请求 / 轮次 / 待确认 / 取消 / 执行 / 上限 / 完成 / 无 tool call / 停止 / 空指令的状态与日志文案 | 不发请求、不执行、不碰 UI |
-| `ToolExecutor` | W5-04 本地工具执行器（**唯一改场景入口**）：`Execute(call)` 解析校验后分派 `create_object` / `rename_objects` / `set_property` / `add_component`；每次调用一个 Undo 组（`IncrementCurrentGroup` + `CollapseUndoOperations`）；找不到对象 / 组件 / 预制体 / 标签或参数非法只报错不改场景；不抛异常 | 不弹确认框（窗口调 `EditorUtility.DisplayDialog`）、不拼对话 messages（委托 `ToolConversation`）、不保存场景、不执行脚本、不碰 UI |
+| `ToolAgentPrompt` | W5-04 执行阶段文案（纯函数）：`SystemPrompt`（未完成继续调用工具、完成再总结）、`SummaryInstruction`、`MaxToolRounds = 3`、确认框标题 / 按钮 / `FormatConfirmMessage`、请求 / 轮次 / 待确认 / 取消 / 执行 / 上限 / 完成 / 无 tool call / 停止 / 空指令的状态与日志文案（W5-05：模糊指令护栏；`FormatCompletedStatus/Log` 支持 `failedCount` 失败计数） | 不发请求、不执行、不碰 UI |
+| `ToolExecutor` | W5-04 本地工具执行器（**唯一改场景入口**）：`Execute(call)` 解析校验后分派 `create_object` / `rename_objects` / `set_property` / `add_component`；每次调用一个 Undo 组（`IncrementCurrentGroup` + `CollapseUndoOperations`）；找不到对象 / 组件 / 预制体 / 标签或参数非法只报错不改场景；不抛异常（W5-05：失败 / 异常时 `Undo.RevertAllDownToGroup` 回滚本次 Undo 组，`tag` 用 `InternalEditorUtility.tags` 预校验） | 不弹确认框（窗口调 `EditorUtility.DisplayDialog`）、不拼对话 messages（委托 `ToolConversation`）、不保存场景、不执行脚本、不碰 UI |
 | `AIAssistantWindow` | 交互：输入、System Prompt 开关、附上选中脚本开关与状态提示、审查输入区（W4-01：摘要 / 折叠预览 / 未选中提示）、「审查选中脚本」入口（W4-02：发起审查请求 + 解析 + 降级提示）、审查结果区（W4-03：可点击问题卡片 + 定位 / 复制 + 状态提示；W4-05：导出报告 / 复制报告 / 复制问题清单）、「生成脚本」入口与「脚本生成」结果区（W5-01：类名 / 建议保存路径 / 五项检查 / 逐行代码预览 / 复制脚本 / 同名提醒；W5-02：「保存到 Assets/Editor/Generated」确认后落盘 + 刷新编译）、工具调用区（W5-03：「仅测试选择」只展示模型返回的工具名与参数 JSON；W5-04：「执行 AI 操作」→ 每轮确认框 → `ToolExecutor` 执行 → 结果回传 → 多轮直到总结，最多 3 轮）、主按钮状态机（发送 / 停止 / 正在停止…）、取消、输出区（文本 / 代码块等宽渲染 + 一键复制 + 底部「已到最底部」提示）、窗口整体外层滚动与顶部说明折叠、生命周期（关窗取消、取消选中事件与 update 订阅） | 不解析 JSON、不拼请求体、不直接读脚本文件（委托 `ContextPacker` / `ScriptReviewInput`）、不手写围栏解析（委托 `CodeBlockParser`）、不手写审查解析（委托 `ReviewResultParser`）、不直接调 `OpenAsset`（委托 `ReviewIssueLocator`）、不拼报告 Markdown / 不直接 `File.WriteAllText`（委托 `ReviewReportBuilder` / `ReviewReportWriter`）、不手写生成解析（委托 `GeneratedScriptParser`）、生成脚本的落盘只经 `GeneratedScriptWriter`（窗口只做护栏调用 → 确认框 → 刷新）、不改场景（工具执行只经 `ToolExecutor`，窗口只做确认框 → 调用 → 回传消息 → 展示） |
 | `AIAssistantSettingsWindow` | 交互：展示配置状态与来源、输入 Key、保存/删除/迁移/改路径 | 不直接读写文件（全部委托 `LLMConfig`） |
 | 测试 | 锁定请求体格式、解析、错误分类、提示文案、Key 优先级与磁盘行为 | 不发真实网络请求 |
@@ -1376,6 +1380,14 @@ CopyIssue(index, issue)
 - 取消 → 整个流程终止（本轮及后续都不执行），状态行 `已取消执行：未对场景做任何修改。`；
 - 每次 `ToolExecutor.Execute` 用 `Undo.IncrementCurrentGroup` + `Undo.CollapseUndoOperations` 合成一个 Undo 组（组名 `AI 操作：{工具名}`），批量改名等一次 Ctrl+Z 整体回退；创建物体用 `Undo.RegisterCreatedObjectUndo`，改名 / 改属性用 `Undo.RecordObject`，加组件用 `Undo.AddComponent`；改动后 `EditorSceneManager.MarkSceneDirty`。
 
+**W5-05 失败护栏（补充）**：
+
+- **失败 / 异常回滚**：`ToolExecutor.Execute` 在工具返回失败或抛异常时调用 `RollbackUndoGroup(undoGroup)` → `Undo.RevertAllDownToGroup(undoGroup)`，异常前已做的部分修改被恢复，完全没改的调用也不在撤销栈留下空的「AI 操作：…」记录；回滚本身出错只打 Warning，不抛异常；
+- **失败不误报成功**：`set_property` 改 `tag` 前先用 `IsTagDefined`（`InternalEditorUtility.tags`）检查标签是否已在 Tag Manager 定义（Unity 2022 赋未定义 tag 只打日志、不抛异常，旧 catch 兜不住）；`layer` / 布尔 / 数字等校验都在 `RecordObject` 之前完成；
+- **失败计数**：窗口 `RunToolAgentAsync` 统计 `failedCount`，传给 `FormatCompletedStatus(modelRounds, executedCount, failedCount)` 与 `FormatCompletedLog`——有失败时状态行 / 日志写「成功 X 个，失败 Y 个，失败调用未修改场景；成功的改动可 Ctrl+Z 撤销」，无失败保持 W5-04 原文案；
+- **模糊 / 错误指令**：`SystemPrompt` 末尾要求「指令模糊、缺少对象名或工具做不了时不要猜测、不要调用工具，直接用中文请用户补充明确信息」；真实接口试跑「把场景整理一下」不返回 tool call、直接追问，错误指令由工具返回失败原因、模型如实说明；
+- **测试**：`ToolExecutorTests` 18 个在 EditMode 测试运行器打开的临时场景（未保存的 untitled 场景，直接复用、不再新建 Additive 场景）里真实调用 `ToolExecutor`，TearDown 只销毁测试新增物体并 `Undo.ClearAll()`。
+
 **验收日志**（Console / 输出区）：
 
 - 请求前：`[AI 操作] 请求：附带 4 个工具定义（tools JSON N 字符），最多 3 轮工具调用，指令：…`
@@ -1422,10 +1434,10 @@ CopyIssue(index, issue)
 | `Assets/Editor/Core/ToolInvocation.cs` | Core | `UnityAiAssistant.Editor.Core` | 204 | W5-04：4 个工具参数解析与校验（`ToolKind` + `TryParse`；未知工具 / 缺参 / 空值 / 类型错误 / `position` 三元组 / `property` 13 项枚举） | 25（`ToolInvocationTests`） |
 | `Assets/Editor/Core/ToolExecutionResult.cs` | Core | `UnityAiAssistant.Editor.Core` | 128 | W5-04：一次工具调用结果（`Ok` / `Fail` / `Affected`）+ `ToToolMessageContent`（tool 消息 JSON）/ `FormatLine` ✓✗ / `FormatLog` / `FormatSummary` | 10（`ToolExecutionResultTests`） |
 | `Assets/Editor/Core/ToolConversation.cs` | Core | `UnityAiAssistant.Editor.Core` | 153 | W5-04：多轮工具对话 messages（system / user / assistant(`tool_calls`) / tool）拼接与转义、`EffectiveCallId` 兜底、`ToMessagesJson(systemPromptOverride)`、`MessageCount` | 18（`ToolConversationTests`） |
-| `Assets/Editor/Core/ToolAgentPrompt.cs` | Core | `UnityAiAssistant.Editor.Core` | 185 | W5-04：执行用 `SystemPrompt`（未完成继续调用、完成再总结）、`SummaryInstruction`、`MaxToolRounds = 3`、确认框标题 / 按钮 / `FormatConfirmMessage` 与全部状态 / 日志文案 | 覆盖于 `ToolConversationTests` |
-| `Assets/Editor/Core/ToolExecutor.cs` | Core | `UnityAiAssistant.Editor.Core` | 615 | W5-04：本地工具执行器（唯一改场景入口）——`create_object` / `rename_objects` / `set_property` / `add_component`；每次调用一个 Undo 组；找不到对象 / 组件 / 预制体 / 标签或参数非法只报错不改场景 | 间接（纯逻辑在 `ToolInvocation` 等；Unity API 调用需窗口手工验收） |
+| `Assets/Editor/Core/ToolAgentPrompt.cs` | Core | `UnityAiAssistant.Editor.Core` | 215 | W5-04：执行用 `SystemPrompt`（未完成继续调用、完成再总结）、`SummaryInstruction`、`MaxToolRounds = 3`、确认框标题 / 按钮 / `FormatConfirmMessage` 与全部状态 / 日志文案；W5-05：模糊 / 错误指令护栏、`FormatCompletedStatus/Log` 的 `failedCount` 失败计数 | 20（`ToolConversationTests`） |
+| `Assets/Editor/Core/ToolExecutor.cs` | Core | `UnityAiAssistant.Editor.Core` | 678 | W5-04：本地工具执行器（唯一改场景入口）——`create_object` / `rename_objects` / `set_property` / `add_component`；每次调用一个 Undo 组；找不到对象 / 组件 / 预制体 / 标签或参数非法只报错不改场景；W5-05：失败 / 异常 `RevertAllDownToGroup` 回滚本次 Undo 组、`tag` 预校验 | 18（`ToolExecutorTests` 真实调用；纯逻辑在 `ToolInvocation` 等） |
 | `Assets/Editor/Core/CodeBlockParser.cs` | Core | `UnityAiAssistant.Editor.Core` | 260 | 按 ` ``` ` 围栏切分文本 / 代码块、流式未闭合块、语言显示名、标题与统计文案（纯逻辑） | 18 |
-| `Assets/Editor/UI/AIAssistantWindow.cs` | UI | `UnityAiAssistant.Editor.UI` | 2581 | 聊天窗口：输入、System Prompt / 附上选中脚本开关与状态提示、审查输入区与「审查选中脚本」入口（W4-02 发起审查请求 + 解析 + 降级提示）、审查结果区（W4-03 可点击问题卡片 + 定位 / 复制；W4-05 导出报告 / 复制报告 / 复制问题清单）、「生成脚本」入口与脚本生成结果区（W5-01 类名 / 建议保存路径 / 五项检查 / 逐行代码预览 / 复制脚本 / 同名提醒；W5-02 保存确认 + 刷新编译）、工具调用区（W5-03「仅测试选择」只展示；W5-04「执行 AI 操作」确认后执行 + 结果回传 + 多轮直到总结）、发送/停止主按钮、流式输出区（代码块等宽逐行渲染 + 一键复制 + 底部提示）、窗口外层滚动与顶部说明折叠 | 24（纯逻辑） |
+| `Assets/Editor/UI/AIAssistantWindow.cs` | UI | `UnityAiAssistant.Editor.UI` | 2587 | 聊天窗口：输入、System Prompt / 附上选中脚本开关与状态提示、审查输入区与「审查选中脚本」入口（W4-02 发起审查请求 + 解析 + 降级提示）、审查结果区（W4-03 可点击问题卡片 + 定位 / 复制；W4-05 导出报告 / 复制报告 / 复制问题清单）、「生成脚本」入口与脚本生成结果区（W5-01 类名 / 建议保存路径 / 五项检查 / 逐行代码预览 / 复制脚本 / 同名提醒；W5-02 保存确认 + 刷新编译）、工具调用区（W5-03「仅测试选择」只展示；W5-04「执行 AI 操作」确认后执行 + 结果回传 + 多轮直到总结；W5-05 失败计数）、发送/停止主按钮、流式输出区（代码块等宽逐行渲染 + 一键复制 + 底部提示）、窗口外层滚动与顶部说明折叠 | 24（纯逻辑） |
 | `Assets/Editor/UI/AIAssistantSettingsWindow.cs` | UI | `UnityAiAssistant.Editor.UI` | 368 | 设置窗口：Key 状态与来源、临时 Key、保存/删除/迁移/路径 | — |
 | `Assets/Tests/Editor/LLMClientTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 368 | 请求体拼装（含 `stream:true`、system 消息、W5-03 `tools` + `tool_choice`、W5-04 `BuildMessagesRequestBody` 多轮 messages）、响应解析（含 `tool_calls` 单 / 多 / 残缺）、错误体提取 | 26 |
 | `Assets/Tests/Editor/LLMConfigTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 73 | 本地配置文件读取与校验 | 3 |
@@ -1449,7 +1461,8 @@ CopyIssue(index, issue)
 | `Assets/Tests/Editor/ToolCallTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 175 | W5-03：构造 null 归一、`FormatInline` / `FormatCallsInline` / `FormatNames`、空列表与空项占位、选择状态 / 日志 / 输出区摘要 / 请求日志、无 tool call 文案（含空 `finish_reason`）、空指令文案 | 17 |
 | `Assets/Tests/Editor/ToolInvocationTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 299 | W5-04：4 个工具参数解析（`position` 数字字符串、布尔 / 数字转文本、trim、忽略多余参数、字符串转义）、null / 未知 / 空工具名、空参数 / 非法 JSON / 非对象 / 尾随内容、缺参 / 空文本 / null 值 / 类型不符、`position` 长度 / 非数组 / 元素非数字带下标、`property` 非法枚举、空组件名 | 25 |
 | `Assets/Tests/Editor/ToolExecutionResultTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 138 | W5-04：`ToToolMessageContent`（带 / 不带 `affected`、失败 `ok:false` 无 `affected`、转义）、构造 null 归一、`FormatLine` 前缀、`FormatLog`、`FormatSummary`（计数 / 空 / null / 跳过 null 项） | 10 |
-| `Assets/Tests/Editor/ToolConversationTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 233 | W5-04：system + user 顺序、空白 system 省略、assistant 消息与 `tool_calls` 数组（多调用保序、空 arguments → `{}`、null 调用占位）、tool 消息 id 与转义、`EffectiveCallId`、`ToMessagesJson` 替换 system、完整两轮角色顺序、`Quote` 转义、`SystemPrompt` 关键词、`FormatConfirmMessage`、状态与日志文案一致性 | 18 |
+| `Assets/Tests/Editor/ToolConversationTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 262 | W5-04：system + user 顺序、空白 system 省略、assistant 消息与 `tool_calls` 数组（多调用保序、空 arguments → `{}`、null 调用占位）、tool 消息 id 与转义、`EffectiveCallId`、`ToMessagesJson` 替换 system、完整两轮角色顺序、`Quote` 转义、`SystemPrompt` 关键词、`FormatConfirmMessage`、状态与日志文案一致性；W5-05：模糊指令 Prompt 护栏、完成状态 / 日志带失败个数 | 20 |
+| `Assets/Tests/Editor/ToolExecutorTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 408 | W5-05：在测试运行器临时场景真实调用 `ToolExecutor`——`rename_objects` / `set_property` / `add_component` / `create_object` 正常与失败路径、失败不改场景、`Undo.PerformUndo` 一次撤销整个调用、失败不留空 Undo 组 | 18 |
 | `Assets/Scripts/Test/BadExample.cs` | 测试素材 | `UnityAiAssistant.Test` | 26 | W4-01/W4-04 代码审查评测用埋雷脚本（4 雷：`public float moveSpeed` L8、`_target` 未判空 L14、每帧 `new List` L16、每帧 `GetComponent` L19；W4-04 已去掉答案注释；运行时程序集，不进入 Editor 测试） | — |
 | `tools.json`（仓库根） | 数据文件 | — | 114 | W5-03：4 个工具 Schema 的缩进版导出（由 `EditorToolDefinitions.BuildToolsJsonFileContent()` 生成，5,416 字节 / 4,026 字符；`EditorToolDefinitionsTests` 逐字符比对防漂移） | 覆盖于 `EditorToolDefinitionsTests` |
 | `docs/practice/w1-05-ask.ps1` / `.sh` | 练习脚本 | — | — | W1-05 手动 curl 测试（不参与 Unity 编译） | — |
@@ -1810,9 +1823,10 @@ CopyIssue(index, issue)
 | `ToolCallTests.cs` | 17 | 构造 null 归一、`FormatInline`、多调用 `；` 拼接、空列表「（无）」、null 项占位、`FormatNames`、选择状态（单条 / 空）、选择日志 / 输出区摘要 / 请求日志、无 tool call 状态 / 日志 / 输出区摘要（含空 `finish_reason` → 未知）、空指令状态与日志 | 纯字符串测试；**改 `ToolCall` 文案时同步** |
 | `ToolInvocationTests.cs` | 25 | 4 个工具参数解析（`position` 数字字符串、`set_property` 布尔 / 数字转文本、trim、忽略多余参数、字符串转义）；null / 未知 / 空工具名；空参数 / 非法 JSON / 非对象 / 尾随内容；缺参 / 空文本 / null 值 / 类型不符；`position` 长度 / 非数组 / 元素非数字带下标；`property` 非法枚举列出允许值；空组件名 | 纯字符串测试；**改 `ToolInvocation` 校验口径或错误文案时同步** |
 | `ToolExecutionResultTests.cs` | 10 | `ToToolMessageContent`（带 / 不带 `affected`、失败 `ok:false` 无 `affected`、引号 / 反斜杠 / 换行转义）、构造 null 归一、`FormatLine` ✓ / ✗ 前缀、`FormatLog` 下标 / 工具名 / 标记、`FormatSummary`（计数、空 / null → 未执行、跳过 null 项） | 纯字符串测试；**改 tool 消息 JSON 字段或文案时同步** |
-| `ToolConversationTests.cs` | 18 | system + user 顺序、空白 system 省略、assistant 消息与 `tool_calls` 数组（多调用保序、空 arguments → `{}`、null 调用占位）、tool 消息 id 与转义、`EffectiveCallId`（有 id / 兜底 `call_N`）、`ToMessagesJson` 替换 system（有 / 无原 system）、完整两轮角色顺序、`Quote` 转义、`SystemPrompt` 含继续与总结关键词、`FormatConfirmMessage`（列表 / 空参数 / 空列表）、状态与日志文案一致性 | 纯字符串测试；**改 messages 结构、`SystemPrompt` 措辞、确认框或日志文案时同步** |
+| `ToolConversationTests.cs` | 20 | system + user 顺序、空白 system 省略、assistant 消息与 `tool_calls` 数组（多调用保序、空 arguments → `{}`、null 调用占位）、tool 消息 id 与转义、`EffectiveCallId`（有 id / 兜底 `call_N`）、`ToMessagesJson` 替换 system（有 / 无原 system）、完整两轮角色顺序、`Quote` 转义、`SystemPrompt` 含继续与总结关键词、`FormatConfirmMessage`（列表 / 空参数 / 空列表）、状态与日志文案一致性；W5-05：模糊指令 Prompt 护栏、`FormatCompletedStatus/Log` 带失败个数且无失败保持原文案 | 纯字符串测试；**改 messages 结构、`SystemPrompt` 措辞、确认框或日志文案时同步** |
+| `ToolExecutorTests.cs` | 18 | W5-05：测试运行器临时场景真实调用 `ToolExecutor`——`rename_objects`（加前缀 / 跳过已带前缀 / 无匹配失败 / Undo 还原）、`set_property`（static / position / 缺对象 / 非法 bool·layer·tag·数字 / 非法属性）、`add_component`（Rigidbody / 已存在不重复 / 未知组件 / 缺对象）、`create_object`（Primitive + Undo 销毁 / 未知预制体）、未知工具 / 非法参数、失败不留空 Undo 组 | 复用 EditMode 测试运行器打开的 untitled 临时场景（不能再调 `NewScene(..., Additive)`，会抛 `InvalidOperationException`）；撤销断言前先 `Undo.FlushUndoRecordObjects()`；TearDown 只销毁测试新增根物体 + `Undo.ClearAll()`（**会清空撤销栈**） |
 
-**怎么跑**：Unity 菜单 `Window → General → Test Runner` → `EditMode` → `Run All`，应为 **469 passed**。根据 `AGENTS.md` 要求，改完代码、提示文案或错误信息后**全量跑一遍**。
+**怎么跑**：Unity 菜单 `Window → General → Test Runner` → `EditMode` → `Run All`，应为 **489 passed**。根据 `AGENTS.md` 要求，改完代码、提示文案或错误信息后**全量跑一遍**。
 
 **扩展测试约定**：新测试放对应文件（或按新主题新建文件并在此表加行）；不读真实 Key、不写仓库目录、不依赖网络；涉及 `internal` 成员可直接调用（同一程序集 `Assembly-CSharp-Editor`）。
 
@@ -2594,14 +2608,14 @@ CopyIssue(index, issue)
 | 成员 | 说明 |
 |---|---|
 | `MaxToolRounds` | `3`：最多 3 轮「请求工具 → 执行 → 回传」，不含到上限后的强制总结轮 |
-| `SystemPrompt` | 执行用 System Prompt：先完成一步、看到结果再决定下一步；未全部完成继续调用工具（一次可多个）；全部完成用中文总结；只调提供的工具、失败如实说明 |
+| `SystemPrompt` | 执行用 System Prompt：先完成一步、看到结果再决定下一步；未全部完成继续调用工具（一次可多个）；全部完成用中文总结；只调提供的工具、失败如实说明；W5-05 末尾追加模糊 / 错误指令护栏（指令模糊、缺少对象名或工具做不了时不要猜测、不要调用工具，直接请用户补充明确信息） |
 | `SummaryInstruction` | 达到上限后追加到 System Prompt 末尾：不再调用工具，直接总结 |
 | `ConfirmTitle` / `ConfirmOkButton` / `ConfirmCancelButton` | `确认执行 AI 操作` / `执行` / `取消` |
 | `FormatConfirmMessage(calls, round)` | 确认框正文：`AI 准备执行 N 个工具调用（第 R 轮）：` + 逐条 `N. 工具名` / `参数：{…}` + `执行后会修改当前场景，可用 Ctrl+Z 撤销。` |
 | `FormatRequestLog` / `FormatRoundRequestLog` / `FormatToolCallsLog` / `FormatExecutedLog` / `FormatCompletedLog` / `FormatRoundLimitLog` / `FormatConfirmCancelledLog` / `FormatNoToolCallLog` / `FormatEmptyInstructionLog` | Console 日志文案（`[AI 操作] …`） |
-| `FormatPendingConfirmStatus` / `FormatConfirmCancelledStatus` / `FormatRoundLimitStatus` / `FormatCompletedStatus` / `FormatNoToolCallStatus` / `FormatNoToolCallOutputNotice` / `FormatStoppedStatus` / `FormatStoppedOutputNotice` / `FormatEmptyInstructionStatus` | 窗口状态行与输出区提示文案 |
+| `FormatPendingConfirmStatus` / `FormatConfirmCancelledStatus` / `FormatRoundLimitStatus` / `FormatCompletedStatus(modelRounds, executedCount, failedCount = 0)` / `FormatNoToolCallStatus` / `FormatNoToolCallOutputNotice` / `FormatStoppedStatus` / `FormatStoppedOutputNotice` / `FormatEmptyInstructionStatus` | 窗口状态行与输出区提示文案；W5-05 起 `FormatCompletedStatus` / `FormatCompletedLog` 传 `failedCount > 0` 时写「成功 X 个，失败 Y 个，失败调用未修改场景；成功的改动可 Ctrl+Z 撤销」，无失败保持原文案 |
 
-**维护注意**：`SystemPrompt` 的「未完成继续调用工具」是真实接口试跑后加的（初版「一次返回多个调用」模型只发 1 个就停下），不要改回「只选一个」；改文案同步 `ToolConversationTests`。
+**维护注意**：`SystemPrompt` 的「未完成继续调用工具」是真实接口试跑后加的（初版「一次返回多个调用」模型只发 1 个就停下），不要改回「只选一个」；W5-05 末尾的模糊 / 错误指令护栏（「不要猜测、不要调用工具、请用户补充明确信息」）同样是试跑后加固的，不要删；改文案同步 `ToolConversationTests`。
 
 ### 7.33 `ToolExecutor.cs`（本地工具执行器）
 
@@ -2615,16 +2629,17 @@ CopyIssue(index, issue)
 | 成员 | 说明 |
 |---|---|
 | `UndoPrefix` | `"AI 操作："`（Undo 组名前缀） |
-| `Execute(call)` | 解析校验（失败返回 `Fail(原因 + （未做任何修改）)`）→ `Undo.IncrementCurrentGroup` → 组名 → 分派 → `finally Undo.CollapseUndoOperations`；异常兜底为 `Fail("执行时发生异常：…（场景可能未完整修改，请检查或用 Ctrl+Z 撤销）")`，不抛异常 |
+| `Execute(call)` | 解析校验（失败返回 `Fail(原因 + （未做任何修改）)`）→ `Undo.IncrementCurrentGroup` → 组名 → 分派；成功 `Undo.CollapseUndoOperations`；失败 / 异常 `RollbackUndoGroup(undoGroup)`（`Undo.RevertAllDownToGroup`，W5-05）回滚本次组（部分修改不残留、失败不留空组）；异常兜底为 `Fail("执行时发生异常：…（已回滚本次改动，场景未修改）")`，不抛异常 |
 | `ExecuteCreateObject` | 内置几何体（`Cube` / `Sphere` / `Capsule` / `Cylinder` / `Plane` / `Quad`，大小写不敏感）或 `Assets/` 下 `.prefab`（`AssetDatabase.LoadAssetAtPath` + `PrefabUtility.InstantiatePrefab`）；设名字与世界坐标；`Undo.RegisterCreatedObjectUndo` |
 | `ExecuteRenameObjects` | 遍历当前激活场景全部 GameObject（含未激活、根 → 子）；名称包含 `keyword`（区分大小写）匹配；**跳过已带前缀的物体**；逐个 `Undo.RecordObject` 后改名；`affected` 为新名字；无匹配失败 / 全部已带前缀按成功返回「未做修改」 |
-| `ExecuteSetProperty` | 精确按名查找；13 项：`active`（`SetActive`）、`static`（`isStatic`）、`tag`（未定义 `UnityException` → 失败）、`layer`（0~31）、`position.x~z`、`rotation.x~z`（欧拉角）、`localScale.x~z`；布尔接受 `true/false/1/0`；数字拒绝 `NaN` / 无穷；非法值只报错不改 |
+| `ExecuteSetProperty` | 精确按名查找；13 项：`active`（`SetActive`）、`static`（`isStatic`）、`tag`（先用 `IsTagDefined` 查 `InternalEditorUtility.tags`，未定义即失败；`UnityException` 兜底）、`layer`（0~31）、`position.x~z`、`rotation.x~z`（欧拉角）、`localScale.x~z`；布尔接受 `true/false/1/0`；数字拒绝 `NaN` / 无穷；非法值只报错不改 |
 | `ExecuteAddComponent` | 反射按类名（不含命名空间）找 `Component` 子类（排除抽象 / 泛型定义 / 动态程序集；同名优先 `UnityEngine*` → `Assembly-CSharp*` → 其他）；已存在不重复添加；`Undo.AddComponent` |
-| `CollectSceneObjects` / `FindSceneObject` / `MarkSceneDirty` / `TryParsePrimitive` / `TryParseBool` / `TryParseFloat` / `FindComponentType` / `GetAssemblyPriority` / `FormatFloat` / `FormatVector` | 私有辅助 |
+| `CollectSceneObjects` / `FindSceneObject` / `MarkSceneDirty` / `TryParsePrimitive` / `TryParseBool` / `TryParseFloat` / `IsTagDefined`（W5-05）/ `FindComponentType` / `GetAssemblyPriority` / `FormatFloat` / `FormatVector` / `RollbackUndoGroup`（W5-05） | 私有辅助 |
 
 **维护注意**：
 - **任何改场景的代码都必须注册 Undo**（创建 `RegisterCreatedObjectUndo`、属性 / 改名 `RecordObject`、组件 `Undo.AddComponent`），并在 `finally` 里 `CollapseUndoOperations` 保证一次工具调用 = 一个 Undo 组；
-- 失败路径**不得**留下部分修改：所有校验（找对象、找组件、找预制体、解析值、检查标签）都要在 `Undo.RecordObject` / 修改之前完成；
+- 失败路径**不得**留下部分修改：所有校验（找对象、找组件、找预制体、解析值、检查标签）都要在 `Undo.RecordObject` / 修改之前完成；批量修改中途异常由 `RollbackUndoGroup`（`Undo.RevertAllDownToGroup`）兜底回滚，失败调用也不留空 Undo 组；
+- `tag` 不能用 try/catch 判存在（Unity 2022 赋未定义 tag 不抛异常、只打日志并静默不生效），必须走 `IsTagDefined`；
 - 只操作当前激活场景，不保存场景、不执行脚本、不写 Project 资源；
 - 新增工具时同步 `EditorToolDefinitions`（Schema）、`ToolInvocation`（校验）、`ToolExecutor`（执行）、`ToolAgentPrompt`（文案）、`tools.json` 与测试。
 
@@ -2856,7 +2871,8 @@ data: [DONE]
 | `[AI 操作] 第 R 轮执行完成：成功 X 个，失败 Y 个。` | W5-04 一轮工具执行完成后的统计 | Log |
 | `[AI 操作] 用户取消执行（第 R 轮），场景未修改。` | W5-04 确认框点「取消」：本轮及后续都不执行；窗口状态行 `已取消执行：未对场景做任何修改。` | Log |
 | `[AI 操作] 已达到工具调用轮次上限（3 轮），不再执行新的工具调用，改为强制总结。` | W5-04 循环跑满 `MaxToolRounds` 仍未结束：不带 tools 再请求一次强制总结 | Log |
-| `[AI 操作] 完成：共 R 轮模型请求，执行 N 个工具调用。` | W5-04 AI 操作完成：轮次与累计执行个数；窗口状态行同步提示可 Ctrl+Z 撤销 | Log |
+| `[AI 操作] 完成：共 R 轮模型请求，执行 N 个工具调用。` / `…执行 N 个工具调用（成功 X 个，失败 Y 个）。` | W5-04 AI 操作完成：轮次与累计执行个数；W5-05 有失败调用时追加「成功 X 个，失败 Y 个」，无失败保持原文案；窗口状态行同步提示可 Ctrl+Z 撤销 | Log |
+| `[AI 操作] 回滚本次 Undo 组失败（可手动 Ctrl+Z 检查场景）：{类型}: {消息}` | W5-05 失败 / 异常后 `Undo.RevertAllDownToGroup` 本身出错（极少见），只打 Warning 不抛异常 | Warning |
 | `[AI 操作] 模型没有返回 tool call（finish_reason=stop）。` | W5-04 第 1 轮模型直接文字回答（指令不需要操作场景）；输出区摘要后追加原始回复 | Warning |
 | `[AI 操作] 工具 {工具名} 执行异常：{类型}: {消息}` | W5-04 `ToolExecutor` 兜底异常（结果回传失败说明，不抛异常） | Warning |
 | `[AI 助手] AI 操作：输入框为空，未发起请求。` | W5-04 输入框为空点「执行 AI 操作」 | Warning |
@@ -2935,7 +2951,7 @@ data: [DONE]
 | 文档 | 内容 |
 |---|---|
 | [`README.md`](../README.md) | 仓库入口与打开方式 |
-| [`AGENTS.md`](../AGENTS.md) | 项目约定 v0.8：环境、命名、红线、验收、已知坑、§9 评测基线 |
+| [`AGENTS.md`](../AGENTS.md) | 项目约定 v0.9：环境、命名、红线、验收、已知坑、§9 评测基线 |
 | [`docs/weekly/week1.md`](weekly/week1.md) | 第 1 周复盘（工具与规范就位） |
 | [`docs/weekly/week2.md`](weekly/week2.md) | 第 2 周复盘（最小闭环，40 测试） |
 | [`docs/weekly/week3.md`](weekly/week3.md) | 第 3 周复盘（流式输出 + 上下文打包 + 代码块复制，116 测试） |

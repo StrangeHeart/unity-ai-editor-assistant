@@ -1,7 +1,7 @@
-# AGENTS.md — 项目约定 v0.8
+# AGENTS.md — 项目约定 v0.9
 
 > 任何 AI（Cursor / Copilot / 其他助手）在本仓库写代码前**先读本文件**。人也要照它 review。
-> 上次更新：2026-12-30（v0.8：W5-04 本地工具执行器与多轮回调——测试 411 → 469；已知坑补充「`ToolExecutor` 是唯一改场景入口 + 每调用一个 Undo 组」「多轮工具循环与确认框」「`affected` 与 `tool_call_id` 配对」）。
+> 上次更新：2026-12-31（v0.9：W5-05 端到端测试与失败护栏——测试 469 → 489；已知坑补充「失败 / 异常回滚 Undo 组 + 失败不留空组」「未定义 tag 不抛异常须预校验」「EditMode 测试运行器临时场景与 Undo 清理」「模糊指令 Prompt 护栏与失败计数文案」）。
 
 ## 1. 项目是什么
 
@@ -18,7 +18,7 @@
 | 程序集 | 仅 Editor 侧（`Assets/Editor/` → `Assembly-CSharp-Editor`）；**不涉及热更**（无 HybridCLR / YooAsset），不引入第三方 DLL，除非先讨论并说明理由 |
 | 命名空间 | 根 `UnityAiAssistant`，按层：`UnityAiAssistant.Editor.Core` / `.Tools` / `.UI` |
 | AI 编码工具 | Cursor；LLM 走 **OpenAI 兼容接口**（默认 DeepSeek，`baseUrl` / `model` 可配置） |
-| 测试 | Unity Test Framework 1.1.33：EditMode 测试放 `Assets/Tests/Editor/`（编入 `Assembly-CSharp-Editor`，无需 asmdef；当前 **469 个**）；**改完代码 / 提示文案 / 接口 / 常量 / 错误信息后全量 Run All** |
+| 测试 | Unity Test Framework 1.1.33：EditMode 测试放 `Assets/Tests/Editor/`（编入 `Assembly-CSharp-Editor`，无需 asmdef；当前 **489 个**）；**改完代码 / 提示文案 / 接口 / 常量 / 错误信息后全量 Run All** |
 
 ## 3. 目录结构
 
@@ -103,6 +103,10 @@ README.md
 - **W5-03 只选择不执行（W5-03）**：`EditorToolDefinition` / `EditorToolDefinitions` / `ToolCall` 与窗口「工具调用」区**不做任何场景 / 文件写操作**，`SelectToolAsync` 只非流式请求并展示工具名与参数 JSON；流式 `SendChatStreamAsync` 暂不支持 `tool_calls` 增量（`delta.tool_calls` 是分片参数，需拼接）；执行器、确认与 `Undo` 全部留给 W5-04。
 - **`ToolExecutor` 是唯一改场景入口 + 每次调用一个 Undo 组（W5-04）**：只有 `ToolExecutor.Execute` 调 Unity Editor API 改场景（`GameObject` / `Transform` / `PrefabUtility.InstantiatePrefab` / `Undo.*` / `EditorSceneManager.MarkSceneDirty`）；窗口只做「弹确认框 → 调 `Execute` → 回传消息 → 展示」。每次调用 `Undo.IncrementCurrentGroup()` + `finally Undo.CollapseUndoOperations(group)` 合成一个组（创建用 `RegisterCreatedObjectUndo`、改名 / 属性用 `RecordObject`、组件用 `Undo.AddComponent`），所以批量改名一次 Ctrl+Z 整体回退。**所有校验（找对象、找组件、找预制体、解析值、检查标签）必须在 `RecordObject` / 修改之前完成**，失败路径不能留下部分修改；找不到就报错「（未做任何修改）」，不硬改、不猜名字。只操作当前激活场景（含未激活物体），不保存场景、不执行脚本、不写 Project 资源。
 - **多轮工具循环、确认框与 `affected`（W5-04）**：每轮模型返回 `tool_calls` 都必须先弹 `EditorUtility.DisplayDialog`（`ToolAgentPrompt.ConfirmTitle` / `FormatConfirmMessage`），取消即终止整个流程（场景不变）；确认后把 `assistant(tool_calls)` 与每条 `tool(call_id, {"ok","tool","message","affected"})` 追加进 `ToolConversation` 再请求下一轮。**工具结果必须回传 `affected`（如改名后的新名字）**——试跑发现初版 Prompt 只让模型「一次返回多个调用」，模型第 1 轮只发 1 个 `rename_objects`，第 2 轮就因不知道新名字而直接总结停住；修正为 System Prompt「未全部完成继续调用工具」+ `MaxToolRounds = 3` 循环 + 到上限不带 `tools` 用 `SummaryPrompt + SummaryInstruction` 强制总结。`assistant.tool_calls[i].id` 与 `tool.tool_call_id` 必须一致（模型 id 缺失用 `ToolConversation.EffectiveCallId` 生成 `call_N` 兜底，两边同一个）；`arguments` 与 `tool.content` 都是 JSON 字符串（各需再转义一层）；消息拼接用字符串 + `EscapeJsonString`，不要用 `JsonUtility` 拼数组。`rename_objects` 跳过已带前缀物体（防 `Prop_Prop_Cube`）；`set_property` / `add_component` 按完整名称精确查找。
+- **失败 / 异常回滚 Undo 组 + 失败不留空组（W5-05）**：`ToolExecutor.Execute` 只在成功时 `Undo.CollapseUndoOperations(undoGroup)`；工具返回失败或抛异常时 `RollbackUndoGroup(undoGroup)` → `Undo.RevertAllDownToGroup(undoGroup)`，异常前已做的部分修改被恢复，完全没改的失败调用也清掉空 Undo 组（撤销栈不留按了没反应的「AI 操作：…」记录）；回滚本身出错只打 Warning，不抛异常。异常文案为「已回滚本次改动，场景未修改」。**校验（找对象 / 组件 / 预制体、解析值、检查标签）必须在任何 `RecordObject` / 修改之前完成**。
+- **未定义 tag 不抛异常，必须预校验（W5-05）**：Unity 2022 给物体赋未定义 tag（`target.tag = "NoSuchTag"`）**不抛 `UnityException`**，只在 Console 打 `Tag: xxx is not defined.` 并静默不生效——只靠 `catch (UnityException)` 会把失败误报为成功。`set_property(tag)` 改为先用 `IsTagDefined`（遍历 `UnityEditorInternal.InternalEditorUtility.tags`，含内置 `Untagged` / `MainCamera` / `Player`）校验，未定义直接失败，保留 `catch` 兜底。
+- **EditMode 测试的场景与 Undo 清理（W5-05）**：Unity Test Framework 1.1.33 在整轮 EditMode 测试开始前会先打开一个未保存的 **untitled 临时场景** 并设为激活场景（`EditModeLauncher.OpenNewScene`）；此时 `SetUp` 再调 `EditorSceneManager.NewScene(..., NewSceneMode.Additive)` 会抛 `InvalidOperationException: Cannot create a new scene additively with an untitled scene unsaved.`（W5-05 初版 18 个用例全部 SetUp 失败）。做法：激活场景 `path` 为空时直接复用它当测试场景（整轮结束后框架恢复用户原场景），只有激活场景已保存时才自建 Additive 场景并在 `TearDown` 关闭；`TearDown` 只销毁测试新增根物体（跟踪 + 根快照差集），再 `Undo.ClearAll()`（**会清空用户当前撤销栈**）。撤销断言先 `Undo.FlushUndoRecordObjects()` 再 `Undo.PerformUndo()`（同一帧连续调用需要）。
+- **模糊指令护栏与失败计数文案（W5-05）**：`ToolAgentPrompt.SystemPrompt` 末尾的「指令模糊、缺少对象名或无法用提供的工具完成时不要猜测、不要调用工具、直接请用户补充明确信息」是试跑后加固的，不要删；`FormatCompletedStatus(modelRounds, executedCount, failedCount = 0)` / `FormatCompletedLog` 只在 `failedCount > 0` 时追加「成功 X 个，失败 Y 个，失败调用未修改场景；成功的改动可 Ctrl+Z 撤销」，无失败保持 W5-04 原文案（测试锁定）；窗口 `RunToolAgentAsync` 在 `ToolExecutor.Execute` 返回 `!Success` 时累加 `failedCount`，完成与强制总结两个分支都要传。
 
 ---
 
@@ -119,4 +123,4 @@ README.md
 - **局限**：单文件 26 行、单模型、默认温度、5 次；只代表「显式性能 / 空引用 / 命名」类问题的小文件基线，不能推断大文件或其他模型；严重度在边界会波动，UI 依赖 `GetSortedIssues()` 程序排序；评测数据由离线脚本调用与窗口相同的 Prompt / 解析器 / 请求体得到（窗口手工复现步骤见记录 §8）。
 
 ---
-_变更记录：v0.0 项目初始化草稿（2026-12-15）→ v0.1 补全环境、命名、目录边界、红线与验收（2026-12-17）→ v0.2 更新 Key 存储与三级优先级、网络红线（http/https、禁止重定向、失败转 LLMResult、Abort 主线程）、测试全量要求、新增「已知坑」（2026-12-22，W2-06）→ v0.2 补充 `docs/ARCHITECTURE.md` 目录与验收同步项（2026-12-22）。→ v0.3 补充 SSE 流式红线（按字节缓冲整行 UTF-8 解码、空闲超时、仅未输出前重试、取消保留内容、回调加锁）、已知坑新增 SSE 跨块、流式重试、token 粗估 / 上下文截断、嵌套 ScrollView 样式警告、改文案同步测试、导入期改文件→ v0.4 新增 §9 评测基线（W4-04）、已知坑新增答案注释、模型输出需程序归一排序、`richText = false`、报告落盘与表格转义、评测期 500 重试、外部编辑器跳行（2026-12-29，W4-06）→ v0.5 测试数 280 → 339，已知坑新增生成脚本 `max_tokens` 截断与 `finish_reason`、代码预览逐行绘制、生成目录不入库（2026-12-30，W5-01）→ v0.6 测试数 339 → 361，已知坑新增生成脚本落盘护栏与确认框、窗口外层滚动 / 说明折叠 / 输出区固定高度与底部提示（2026-12-30，W5-02）→ v0.7 测试数 361 → 411，已知坑新增 `tools` 字段拼接与响应 DTO 分离、`tools.json` 与代码同步、W5-03 只选择不执行（2026-12-30，W5-03）→ v0.8 测试数 411 → 469，已知坑新增 `ToolExecutor` 唯一改场景入口 + 每调用一个 Undo 组、多轮工具循环与确认框、`affected` 与 `tool_call_id` 配对（2026-12-30，W5-04）。_
+_变更记录：v0.0 项目初始化草稿（2026-12-15）→ v0.1 补全环境、命名、目录边界、红线与验收（2026-12-17）→ v0.2 更新 Key 存储与三级优先级、网络红线（http/https、禁止重定向、失败转 LLMResult、Abort 主线程）、测试全量要求、新增「已知坑」（2026-12-22，W2-06）→ v0.2 补充 `docs/ARCHITECTURE.md` 目录与验收同步项（2026-12-22）。→ v0.3 补充 SSE 流式红线（按字节缓冲整行 UTF-8 解码、空闲超时、仅未输出前重试、取消保留内容、回调加锁）、已知坑新增 SSE 跨块、流式重试、token 粗估 / 上下文截断、嵌套 ScrollView 样式警告、改文案同步测试、导入期改文件→ v0.4 新增 §9 评测基线（W4-04）、已知坑新增答案注释、模型输出需程序归一排序、`richText = false`、报告落盘与表格转义、评测期 500 重试、外部编辑器跳行（2026-12-29，W4-06）→ v0.5 测试数 280 → 339，已知坑新增生成脚本 `max_tokens` 截断与 `finish_reason`、代码预览逐行绘制、生成目录不入库（2026-12-30，W5-01）→ v0.6 测试数 339 → 361，已知坑新增生成脚本落盘护栏与确认框、窗口外层滚动 / 说明折叠 / 输出区固定高度与底部提示（2026-12-30，W5-02）→ v0.7 测试数 361 → 411，已知坑新增 `tools` 字段拼接与响应 DTO 分离、`tools.json` 与代码同步、W5-03 只选择不执行（2026-12-30，W5-03）→ v0.8 测试数 411 → 469，已知坑新增 `ToolExecutor` 唯一改场景入口 + 每调用一个 Undo 组、多轮工具循环与确认框、`affected` 与 `tool_call_id` 配对（2026-12-30，W5-04）→ v0.9 测试数 469 → 489，已知坑新增失败 / 异常回滚 Undo 组、未定义 tag 预校验、EditMode 测试运行器临时场景与 Undo 清理、模糊指令护栏与失败计数文案（2026-12-31，W5-05）。_
