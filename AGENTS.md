@@ -1,7 +1,7 @@
-# AGENTS.md — 项目约定 v1.0
+# AGENTS.md — 项目约定 v1.1
 
 > 任何 AI（Cursor / Copilot / 其他助手）在本仓库写代码前**先读本文件**。人也要照它 review。
-> 上次更新：2026-12-31（v1.0：第 5 周 W5-01 ~ W5-06 全部完成——生成脚本、保存护栏、工具 Schema、本地执行器与多轮回调、端到端测试与失败护栏；测试 280 → 489；新增 demo v1 脚本 `docs/demo/README.md`、周复盘 `docs/weekly/week5.md`、README 功能清单 v1 草稿）。
+> 上次更新：2026-12-31（v1.1：第 6 周 W6-01 完成——设置页请求参数（温度 / 最大 token / 超时，EditorPrefs，改完无需重启即生效）+ 窗口顶部状态条与参数摘要 + 请求日志首行参数摘要；测试 489 → 519）。
 
 ## 1. 项目是什么
 
@@ -18,7 +18,7 @@
 | 程序集 | 仅 Editor 侧（`Assets/Editor/` → `Assembly-CSharp-Editor`）；**不涉及热更**（无 HybridCLR / YooAsset），不引入第三方 DLL，除非先讨论并说明理由 |
 | 命名空间 | 根 `UnityAiAssistant`，按层：`UnityAiAssistant.Editor.Core` / `.Tools` / `.UI` |
 | AI 编码工具 | Cursor；LLM 走 **OpenAI 兼容接口**（默认 DeepSeek，`baseUrl` / `model` 可配置） |
-| 测试 | Unity Test Framework 1.1.33：EditMode 测试放 `Assets/Tests/Editor/`（编入 `Assembly-CSharp-Editor`，无需 asmdef；当前 **489 个**）；**改完代码 / 提示文案 / 接口 / 常量 / 错误信息后全量 Run All** |
+| 测试 | Unity Test Framework 1.1.33：EditMode 测试放 `Assets/Tests/Editor/`（编入 `Assembly-CSharp-Editor`，无需 asmdef；当前 **519 个**）；**改完代码 / 提示文案 / 接口 / 常量 / 错误信息后全量 Run All** |
 
 ## 3. 目录结构
 
@@ -33,7 +33,7 @@ Assets/
 docs/
   ARCHITECTURE.md        # 项目说明与架构（时间线 / 调用流程 / 脚本说明 / 扩展约定）
   weekly/                # 周复盘 week1.md ~ week5.md（+ _template.md）
-  practice/              # 练习与实现记录（W1 ~ W5）
+  practice/              # 练习与实现记录（W1 ~ W6）
   demo/                  # W5-06 demo v1 脚本 / 分镜 / 录制清单（demo-v1.mp4 由本机录制后放入）
 AGENTS.md                # 本文件
 README.md
@@ -107,6 +107,10 @@ README.md
 - **未定义 tag 不抛异常，必须预校验（W5-05）**：Unity 2022 给物体赋未定义 tag（`target.tag = "NoSuchTag"`）**不抛 `UnityException`**，只在 Console 打 `Tag: xxx is not defined.` 并静默不生效——只靠 `catch (UnityException)` 会把失败误报为成功。`set_property(tag)` 改为先用 `IsTagDefined`（遍历 `UnityEditorInternal.InternalEditorUtility.tags`，含内置 `Untagged` / `MainCamera` / `Player`）校验，未定义直接失败，保留 `catch` 兜底。
 - **EditMode 测试的场景与 Undo 清理（W5-05）**：Unity Test Framework 1.1.33 在整轮 EditMode 测试开始前会先打开一个未保存的 **untitled 临时场景** 并设为激活场景（`EditModeLauncher.OpenNewScene`）；此时 `SetUp` 再调 `EditorSceneManager.NewScene(..., NewSceneMode.Additive)` 会抛 `InvalidOperationException: Cannot create a new scene additively with an untitled scene unsaved.`（W5-05 初版 18 个用例全部 SetUp 失败）。做法：激活场景 `path` 为空时直接复用它当测试场景（整轮结束后框架恢复用户原场景），只有激活场景已保存时才自建 Additive 场景并在 `TearDown` 关闭；`TearDown` 只销毁测试新增根物体（跟踪 + 根快照差集），再 `Undo.ClearAll()`（**会清空用户当前撤销栈**）。撤销断言先 `Undo.FlushUndoRecordObjects()` 再 `Undo.PerformUndo()`（同一帧连续调用需要）。
 - **模糊指令护栏与失败计数文案（W5-05）**：`ToolAgentPrompt.SystemPrompt` 末尾的「指令模糊、缺少对象名或无法用提供的工具完成时不要猜测、不要调用工具、直接请用户补充明确信息」是试跑后加固的，不要删；`FormatCompletedStatus(modelRounds, executedCount, failedCount = 0)` / `FormatCompletedLog` 只在 `failedCount > 0` 时追加「成功 X 个，失败 Y 个，失败调用未修改场景；成功的改动可 Ctrl+Z 撤销」，无失败保持 W5-04 原文案（测试锁定）；窗口 `RunToolAgentAsync` 在 `ToolExecutor.Execute` 返回 `!Success` 时累加 `failedCount`，完成与强制总结两个分支都要传。
+- **请求参数存 EditorPrefs、每次请求前 `CreateClient`（W6-01）**：温度（0~2，默认 1.0）/ 最大 token（64~8192，默认 1024）/ 超时（1~300 秒，默认 30）由 `LLMRequestSettings` 读写 `EditorPrefs`（键 `UnityAiAssistant.Request.*`），与窗口开关同一套，**不要写进本地配置 JSON 或仓库文件**；getter 与 setter 都钳制；窗口所有请求一律经 `LLMRequestSettings.CreateClient(config)` 创建客户端，**不要在窗口里 `new LLMClient(config)`**（否则设置页参数不生效）；参数在创建客户端时快照，改设置只影响下一次请求。
+- **`LLMClient` 的 `temperature` 与 `max_tokens`（W6-01）**：构造尾参 `double? temperature = null, int defaultMaxTokens = DefaultMaxTokens`，只读属性为 `Temperature` 与 **`DefaultRequestMaxTokens`**（**不要叫 `DefaultMaxTokens`**，会与常量重名导致编译错误）；`SendChatStreamAsync` / `SendChatWithMessagesAsync` 的 `maxTokens` 默认 0 表示「用客户端默认值」，< 0 抛异常；`temperature` 通过 `BuildRequestBody` / `BuildMessagesRequestBody` 的可选参数字符串拼接（**不进 `ChatRequestBody` DTO**，否则会多出 `"temperature":0`），位置在 `max_tokens` 之后、`tools` 之前，**null 时旧请求体必须逐字节不变**（测试锁定），数字用 `FormatTemperature`（不变文化，`0.7` / `1`），不要直接插值 `double`。
+- **请求日志首行必须有生效参数（W6-01）**：`FormatRequestParamsLog` 输出 `temperature=0.5，max_tokens=2048，超时=60s`（未设置温度 → `temperature=未设置`），放在三条 `[LLMClient] POST` 日志**第一行**；请求体 JSON 很长（System Prompt 在前），`max_tokens` / `temperature` 在末尾，Console 列表不展开看不到——验收「有没有带参数」看第一行。另：生成脚本的 `max_tokens = max(设置值, ScriptGenerationPrompt.MaxTokens 4096)`，日志显示 4096 与设置值不同属预期。
+- **窗口状态条与参数摘要（W6-01）**：`HeaderStatusKind { Ready, Busy, Error }`，文案 `就绪` / `请求中…（操作）` / `出错：原因`；每条请求链路三件套 = 开始 `SetHeaderStatus(Busy, 操作名)` → 结果 `ApplyResultHeaderStatus`（成功 / Cancelled → Ready，失败 → Error）→ `finally ResetBusyHeaderStatus()`；`_headerConfigSummary` 只在 `OnEnable` / `OnFocus` 刷新（**不要在 `OnGUI` 每帧读配置 / 文件**），从设置页切回窗口时 `OnFocus` 触发更新；改状态条文案 / 类型映射同步 `AIAssistantWindowTests.FormatHeaderStatus_*`。
 
 ---
 
@@ -123,4 +127,4 @@ README.md
 - **局限**：单文件 26 行、单模型、默认温度、5 次；只代表「显式性能 / 空引用 / 命名」类问题的小文件基线，不能推断大文件或其他模型；严重度在边界会波动，UI 依赖 `GetSortedIssues()` 程序排序；评测数据由离线脚本调用与窗口相同的 Prompt / 解析器 / 请求体得到（窗口手工复现步骤见记录 §8）。
 
 ---
-_变更记录：v0.0 项目初始化草稿（2026-12-15）→ v0.1 补全环境、命名、目录边界、红线与验收（2026-12-17）→ v0.2 更新 Key 存储与三级优先级、网络红线（http/https、禁止重定向、失败转 LLMResult、Abort 主线程）、测试全量要求、新增「已知坑」（2026-12-22，W2-06）→ v0.2 补充 `docs/ARCHITECTURE.md` 目录与验收同步项（2026-12-22）。→ v0.3 补充 SSE 流式红线（按字节缓冲整行 UTF-8 解码、空闲超时、仅未输出前重试、取消保留内容、回调加锁）、已知坑新增 SSE 跨块、流式重试、token 粗估 / 上下文截断、嵌套 ScrollView 样式警告、改文案同步测试、导入期改文件→ v0.4 新增 §9 评测基线（W4-04）、已知坑新增答案注释、模型输出需程序归一排序、`richText = false`、报告落盘与表格转义、评测期 500 重试、外部编辑器跳行（2026-12-29，W4-06）→ v0.5 测试数 280 → 339，已知坑新增生成脚本 `max_tokens` 截断与 `finish_reason`、代码预览逐行绘制、生成目录不入库（2026-12-30，W5-01）→ v0.6 测试数 339 → 361，已知坑新增生成脚本落盘护栏与确认框、窗口外层滚动 / 说明折叠 / 输出区固定高度与底部提示（2026-12-30，W5-02）→ v0.7 测试数 361 → 411，已知坑新增 `tools` 字段拼接与响应 DTO 分离、`tools.json` 与代码同步、W5-03 只选择不执行（2026-12-30，W5-03）→ v0.8 测试数 411 → 469，已知坑新增 `ToolExecutor` 唯一改场景入口 + 每调用一个 Undo 组、多轮工具循环与确认框、`affected` 与 `tool_call_id` 配对（2026-12-30，W5-04）→ v0.9 测试数 469 → 489，已知坑新增失败 / 异常回滚 Undo 组、未定义 tag 预校验、EditMode 测试运行器临时场景与 Undo 清理、模糊指令护栏与失败计数文案（2026-12-31，W5-05）→ v1.0 第 5 周 W5-01 ~ W5-06 全部完成（测试 280 → 489，含 W5-06 周复盘 `docs/weekly/week5.md` / demo v1 脚本 `docs/demo/README.md` / README 功能清单草稿 / `AGENTS.md` v1.0；第 6 周起进入作品化阶段）（2026-12-31，W5-06）。_
+_变更记录：v0.0 项目初始化草稿（2026-12-15）→ v0.1 补全环境、命名、目录边界、红线与验收（2026-12-17）→ v0.2 更新 Key 存储与三级优先级、网络红线（http/https、禁止重定向、失败转 LLMResult、Abort 主线程）、测试全量要求、新增「已知坑」（2026-12-22，W2-06）→ v0.2 补充 `docs/ARCHITECTURE.md` 目录与验收同步项（2026-12-22）。→ v0.3 补充 SSE 流式红线（按字节缓冲整行 UTF-8 解码、空闲超时、仅未输出前重试、取消保留内容、回调加锁）、已知坑新增 SSE 跨块、流式重试、token 粗估 / 上下文截断、嵌套 ScrollView 样式警告、改文案同步测试、导入期改文件→ v0.4 新增 §9 评测基线（W4-04）、已知坑新增答案注释、模型输出需程序归一排序、`richText = false`、报告落盘与表格转义、评测期 500 重试、外部编辑器跳行（2026-12-29，W4-06）→ v0.5 测试数 280 → 339，已知坑新增生成脚本 `max_tokens` 截断与 `finish_reason`、代码预览逐行绘制、生成目录不入库（2026-12-30，W5-01）→ v0.6 测试数 339 → 361，已知坑新增生成脚本落盘护栏与确认框、窗口外层滚动 / 说明折叠 / 输出区固定高度与底部提示（2026-12-30，W5-02）→ v0.7 测试数 361 → 411，已知坑新增 `tools` 字段拼接与响应 DTO 分离、`tools.json` 与代码同步、W5-03 只选择不执行（2026-12-30，W5-03）→ v0.8 测试数 411 → 469，已知坑新增 `ToolExecutor` 唯一改场景入口 + 每调用一个 Undo 组、多轮工具循环与确认框、`affected` 与 `tool_call_id` 配对（2026-12-30，W5-04）→ v0.9 测试数 469 → 489，已知坑新增失败 / 异常回滚 Undo 组、未定义 tag 预校验、EditMode 测试运行器临时场景与 Undo 清理、模糊指令护栏与失败计数文案（2026-12-31，W5-05）→ v1.0 第 5 周 W5-01 ~ W5-06 全部完成（测试 280 → 489，含 W5-06 周复盘 `docs/weekly/week5.md` / demo v1 脚本 `docs/demo/README.md` / README 功能清单草稿 / `AGENTS.md` v1.0；第 6 周起进入作品化阶段）（2026-12-31，W5-06）→ v1.1 测试数 489 → 519，新增已知坑：请求参数存 EditorPrefs + `CreateClient`、`DefaultRequestMaxTokens` 命名与请求体 `temperature` 拼接、请求日志首行参数摘要（`FormatRequestParamsLog`）、窗口状态条与参数摘要刷新时机（2026-12-31，W6-01）。_
