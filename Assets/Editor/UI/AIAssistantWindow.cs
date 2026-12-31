@@ -53,6 +53,9 @@ namespace UnityAiAssistant.Editor.UI
     /// <see cref="ToolExecutor"/> 调用 Unity Editor API 执行（每个调用一个 Undo 组，可 Ctrl+Z 撤销；找不到对象只报错不硬改），
     /// 再把执行结果作为 role = "tool" 消息经 <see cref="ToolConversation"/> 回传给模型总结；
     /// 任务未完成时模型可继续请求工具（最多 <see cref="ToolAgentPrompt.MaxToolRounds"/> 轮，之后不带 tools 强制总结）。
+    /// W6-01 起窗口顶部显示状态条（就绪 / 请求中…（当前操作）/ 出错：原因）与当前生效参数（模型 · 温度 · 最大 token · 超时）；
+    /// 所有请求改为通过 <see cref="LLMRequestSettings.CreateClient"/> 创建客户端，改设置后下一次请求立即生效；
+    /// 生成脚本请求的 max_tokens 取「设置的最大 token」与 <see cref="ScriptGenerationPrompt.MaxTokens"/> 的较大值，避免长脚本被截断。
     /// </summary>
     public class AIAssistantWindow : EditorWindow
     {
@@ -77,6 +80,14 @@ namespace UnityAiAssistant.Editor.UI
                 Enabled = enabled;
                 Action = action;
             }
+        }
+
+        /// <summary>W6-01：窗口顶部状态条（就绪 / 请求中 / 出错）。</summary>
+        internal enum HeaderStatusKind
+        {
+            Ready = 0,
+            Busy,
+            Error
         }
 
         private const string WindowTitle = "AI 助手";
@@ -200,6 +211,15 @@ namespace UnityAiAssistant.Editor.UI
         /// <summary>W5-04：是否正在执行 AI 操作（请求 → 确认 → 执行 → 回传结果 → 总结）。</summary>
         private bool _isRunningToolAgent;
 
+        /// <summary>W6-01：窗口顶部状态条（就绪 / 请求中 / 出错），由各请求链路在开始 / 结束 / 失败时切换。</summary>
+        private HeaderStatusKind _headerStatusKind = HeaderStatusKind.Ready;
+
+        /// <summary>W6-01：状态条附加说明（请求中显示当前操作名，出错时显示原因）。</summary>
+        private string _headerStatusDetail = string.Empty;
+
+        /// <summary>W6-01：顶部参数摘要（模型 · 温度 · 最大 token · 超时）；在 OnEnable / OnFocus 刷新，避免 OnGUI 每帧读配置。</summary>
+        private string _headerConfigSummary = string.Empty;
+
         /// <summary>「点击停止 → 请求真正结束」的计时器，仅用于 Console 日志验证 1 秒内结束。</summary>
         private System.Diagnostics.Stopwatch _stopStopwatch;
 
@@ -276,6 +296,84 @@ namespace UnityAiAssistant.Editor.UI
             _outputSegments = CodeBlockParser.Parse(_outputText);
             EditorApplication.update -= OnEditorUpdate;
             EditorApplication.update += OnEditorUpdate;
+
+            // W6-01：缓存顶部参数摘要（只在打开 / 获得焦点时读一次配置，不在 OnGUI 每帧读文件）。
+            RefreshHeaderSummary();
+        }
+
+        /// <summary>W6-01：窗口重新获得焦点时刷新顶部参数摘要（例如刚在设置页改了模型 / 温度 / 超时）。</summary>
+        private void OnFocus()
+        {
+            RefreshHeaderSummary();
+        }
+
+        /// <summary>W6-01：重新读取当前配置与请求参数，生成顶部参数摘要（用于确认「改设置后无需重启即生效」）。</summary>
+        private void RefreshHeaderSummary()
+        {
+            LLMConfig config = LLMConfig.Load();
+            string requestText = LLMRequestSettings.FormatSummary();
+            _headerConfigSummary = config.IsValid
+                ? $"当前参数：模型 {config.Model} · {requestText}（在「设置…」中修改，下一次请求立即生效）"
+                : $"当前参数：{requestText}；配置不可用：{config.ValidationError}";
+        }
+
+        /// <summary>W6-01：切换顶部状态条并重绘。</summary>
+        private void SetHeaderStatus(HeaderStatusKind kind, string detail)
+        {
+            _headerStatusKind = kind;
+            _headerStatusDetail = detail ?? string.Empty;
+            Repaint();
+        }
+
+        /// <summary>W6-01：请求结束时若仍停留在「请求中」则恢复为「就绪」（finally 调用，由调用方统一 Repaint）。</summary>
+        private void ResetBusyHeaderStatus()
+        {
+            if (_headerStatusKind == HeaderStatusKind.Busy)
+            {
+                _headerStatusKind = HeaderStatusKind.Ready;
+                _headerStatusDetail = string.Empty;
+            }
+        }
+
+        /// <summary>W6-01：按请求结果切换状态条——成功 / 用户主动停止回到「就绪」，失败显示「出错：原因」。</summary>
+        private void ApplyResultHeaderStatus(LLMResult result)
+        {
+            if (result.IsSuccess || result.Kind == LLMResult.ErrorKind.Cancelled)
+            {
+                SetHeaderStatus(HeaderStatusKind.Ready, null);
+            }
+            else
+            {
+                SetHeaderStatus(HeaderStatusKind.Error, result.ErrorMessage);
+            }
+        }
+
+        /// <summary>W6-01：状态条文案（纯函数，便于单测）：就绪 / 请求中…（操作）/ 出错：原因。</summary>
+        internal static string FormatHeaderStatus(HeaderStatusKind kind, string detail)
+        {
+            switch (kind)
+            {
+                case HeaderStatusKind.Busy:
+                    return string.IsNullOrWhiteSpace(detail) ? "请求中…" : $"请求中…（{detail.Trim()}）";
+                case HeaderStatusKind.Error:
+                    return $"出错：{(string.IsNullOrWhiteSpace(detail) ? "未知错误" : detail.Trim())}";
+                default:
+                    return "就绪";
+            }
+        }
+
+        /// <summary>W6-01：状态条颜色类型（就绪中性 / 请求中信息 / 出错红色）。</summary>
+        internal static MessageType GetHeaderStatusMessageType(HeaderStatusKind kind)
+        {
+            switch (kind)
+            {
+                case HeaderStatusKind.Busy:
+                    return MessageType.Info;
+                case HeaderStatusKind.Error:
+                    return MessageType.Error;
+                default:
+                    return MessageType.None;
+            }
         }
 
         private void OnDisable()
@@ -362,6 +460,7 @@ namespace UnityAiAssistant.Editor.UI
             if (_reviewInput == null)
             {
                 Debug.LogWarning($"[AI 助手] 无法审查选中脚本：{_reviewError}");
+                SetHeaderStatus(HeaderStatusKind.Error, _reviewError ?? "未选中可审查的 .cs 脚本");
                 return;
             }
 
@@ -373,6 +472,7 @@ namespace UnityAiAssistant.Editor.UI
             if (!config.IsValid)
             {
                 AppendOutput($"> [审查] {input.AssetPath}\n[配置错误] {config.ValidationError}\n\n");
+                SetHeaderStatus(HeaderStatusKind.Error, config.ValidationError);
                 return;
             }
 
@@ -380,6 +480,7 @@ namespace UnityAiAssistant.Editor.UI
 
             _isSending = true;
             _isReviewing = true;
+            SetHeaderStatus(HeaderStatusKind.Busy, "审查");
             _stopRequested = false;
             _stopStopwatch = null;
             _lastReviewedInput = input;
@@ -402,7 +503,7 @@ namespace UnityAiAssistant.Editor.UI
 
             try
             {
-                LLMClient client = new LLMClient(config);
+                LLMClient client = LLMRequestSettings.CreateClient(config);
                 LLMResult result = await client.SendChatStreamAsync(
                     userMessage,
                     delta =>
@@ -424,6 +525,7 @@ namespace UnityAiAssistant.Editor.UI
                     return; // 窗口在等待期间被关闭
                 }
 
+                ApplyResultHeaderStatus(result);
                 string separator = receivedAnyDelta ? "\n" : string.Empty;
 
                 if (result.IsSuccess)
@@ -456,6 +558,7 @@ namespace UnityAiAssistant.Editor.UI
                 Debug.LogError($"[AI 助手] 审查时发生未预期异常：{ex}");
                 if (this != null)
                 {
+                    SetHeaderStatus(HeaderStatusKind.Error, ex.Message);
                     string separator = receivedAnyDelta ? "\n" : string.Empty;
                     AppendOutput($"{separator}[请求失败] 未预期异常：{ex.Message}\n\n");
                 }
@@ -468,6 +571,7 @@ namespace UnityAiAssistant.Editor.UI
                 CancellationTokenSource cts = _requestCts;
                 _requestCts = null;
                 _isSending = false;
+                ResetBusyHeaderStatus();
                 _isReviewing = false;
                 _stopRequested = false;
                 _stopStopwatch = null;
@@ -489,6 +593,14 @@ namespace UnityAiAssistant.Editor.UI
         private void DrawHeader()
         {
             EditorGUILayout.LabelField("向大模型提问", EditorStyles.boldLabel);
+            // W6-01：状态条（就绪 / 请求中…（操作）/ 出错：原因）+ 当前生效参数（模型 · 温度 · 最大 token · 超时）。
+            EditorGUILayout.HelpBox(
+                FormatHeaderStatus(_headerStatusKind, _headerStatusDetail),
+                GetHeaderStatusMessageType(_headerStatusKind));
+            if (!string.IsNullOrEmpty(_headerConfigSummary))
+            {
+                EditorGUILayout.LabelField(_headerConfigSummary, EditorStyles.wordWrappedMiniLabel);
+            }
             // W5-02 修正：长说明默认折叠成一行，否则在窄窗口里会占据大半屏，把「脚本生成」区与保存按钮挤出可见范围。
             EditorGUILayout.LabelField(
                 "流程：输入需求 → 点「生成脚本」→ 在「脚本生成」区点「保存到 Assets/Editor/Generated」→ 弹确认框 → 保存并刷新编译。",
@@ -504,7 +616,7 @@ namespace UnityAiAssistant.Editor.UI
             }
 
             EditorGUILayout.HelpBox(
-                $"流式输出：回复逐块显示（逐字出现）。超过 {LLMClient.DefaultTimeoutSeconds} 秒没有收到新内容视为超时；" +
+                $"流式输出：回复逐块显示（逐字出现）。超过设置的超时时间（默认 {LLMClient.DefaultTimeoutSeconds} 秒，可在「设置…」修改）没有收到新内容视为超时；" +
                 $"在输出任何内容前失败会自动重试最多 {LLMClient.DefaultMaxRetries} 次（已输出后不重试，避免重复）。\n" +
                 "请求中主按钮会变成「停止」：点击后立即中止请求并保留已输出内容，结束后可再次发送。\n" +
                 "默认使用 System Prompt（Unity 资深工具工程师 + 固定输出「结论 / 代码 / 注意事项」）；可取消勾选做「有无 System Prompt」对比，Console 会打印结构检查结果。\n" +
@@ -531,7 +643,9 @@ namespace UnityAiAssistant.Editor.UI
                 "点「执行」后由 ToolExecutor 调用 Unity Editor API 改场景（全部注册 Undo，可用 Ctrl+Z 撤销；" +
                 "找不到对象 / 组件只报错不硬改）；执行结果作为 role = \"tool\" 消息回传给模型，由模型用中文总结。" +
                 $"若任务未完成，模型可继续请求工具（最多 {ToolAgentPrompt.MaxToolRounds} 轮工具调用，之后不带 tools 再请求一次强制总结）。\n" +
-                "Key 来源（环境变量 / 临时输入 / 仓库外本地配置）见左侧「设置…」；请求体与结果打印到 Console。",
+                "请求参数与状态（W6-01）：窗口顶部显示「就绪 / 请求中 / 出错」状态与当前参数（模型 · 温度 · 最大 token · 超时）；"
+                + "在「设置…」里修改温度 / 最大 token / 超时并点「应用请求参数」，下一次请求立即生效，无需重启或重新编译。"
+                + "\nKey 来源（环境变量 / 临时输入 / 仓库外本地配置）见左侧「设置…」；请求体与结果打印到 Console。",
                 MessageType.Info);
             EditorGUILayout.Space(4f);
         }
@@ -1410,6 +1524,7 @@ namespace UnityAiAssistant.Editor.UI
             {
                 _lastGenerateStatus = $"生成失败：{config.ValidationError}";
                 AppendOutput($"> [生成脚本] {requirement}\n[配置错误] {config.ValidationError}\n\n");
+                SetHeaderStatus(HeaderStatusKind.Error, config.ValidationError);
                 return;
             }
 
@@ -1417,6 +1532,9 @@ namespace UnityAiAssistant.Editor.UI
 
             _isSending = true;
             _isGenerating = true;
+            SetHeaderStatus(HeaderStatusKind.Busy, "生成脚本");
+            // W6-01：生成完整脚本需要较大的 max_tokens——取「设置的最大 token」与脚本生成下限（4096）的较大值。
+            int scriptMaxTokens = Math.Max(LLMRequestSettings.MaxTokens, ScriptGenerationPrompt.MaxTokens);
             _stopRequested = false;
             _stopStopwatch = null;
             _requestCts = new CancellationTokenSource();
@@ -1427,7 +1545,7 @@ namespace UnityAiAssistant.Editor.UI
             AppendOutput($"> [生成脚本] {requirement}\n");
             AppendOutput(
                 $"[生成] 使用脚本生成 System Prompt（{ScriptGenerationPrompt.System.Length:N0} 字符），" +
-                $"max_tokens={ScriptGenerationPrompt.MaxTokens}（避免完整脚本被截断）；" +
+                $"max_tokens={scriptMaxTokens}（避免完整脚本被截断）；" +
                 $"要求只输出一个 {ScriptGenerationPrompt.CodeFence} 代码块（单个 public class + using + [MenuItem] + 无占位符）；" +
                 $"建议保存目录 {ScriptGenerationPrompt.GeneratedFolder}（生成后先显示，点「保存到 Assets/Editor/Generated」确认后才写入）。\n");
             Repaint();
@@ -1437,7 +1555,7 @@ namespace UnityAiAssistant.Editor.UI
 
             try
             {
-                LLMClient client = new LLMClient(config);
+                LLMClient client = LLMRequestSettings.CreateClient(config);
                 LLMResult result = await client.SendChatStreamAsync(
                     userMessage,
                     delta =>
@@ -1453,13 +1571,14 @@ namespace UnityAiAssistant.Editor.UI
                     },
                     _requestCts.Token,
                     ScriptGenerationPrompt.System,
-                    ScriptGenerationPrompt.MaxTokens);
+                    scriptMaxTokens);
 
                 if (this == null)
                 {
                     return; // 窗口在等待期间被关闭
                 }
 
+                ApplyResultHeaderStatus(result);
                 string separator = receivedAnyDelta ? "\n" : string.Empty;
 
                 if (result.IsSuccess)
@@ -1499,6 +1618,7 @@ namespace UnityAiAssistant.Editor.UI
                 Debug.LogError($"[AI 助手] 生成脚本时发生未预期异常：{ex}");
                 if (this != null)
                 {
+                    SetHeaderStatus(HeaderStatusKind.Error, ex.Message);
                     string separator = receivedAnyDelta ? "\n" : string.Empty;
                     AppendOutput($"{separator}[请求失败] 未预期异常：{ex.Message}\n\n");
                 }
@@ -1511,6 +1631,7 @@ namespace UnityAiAssistant.Editor.UI
                 CancellationTokenSource cts = _requestCts;
                 _requestCts = null;
                 _isSending = false;
+                ResetBusyHeaderStatus();
                 _isGenerating = false;
                 _stopRequested = false;
                 _stopStopwatch = null;
@@ -1575,12 +1696,14 @@ namespace UnityAiAssistant.Editor.UI
             {
                 _lastToolCallStatus = $"工具选择失败：{config.ValidationError}";
                 AppendOutput($"> [工具选择] {instruction}\n[配置错误] {config.ValidationError}\n\n");
+                SetHeaderStatus(HeaderStatusKind.Error, config.ValidationError);
                 return;
             }
 
             string toolsJson = EditorToolDefinitions.BuildToolsJson();
             _isSending = true;
             _isSelectingTool = true;
+            SetHeaderStatus(HeaderStatusKind.Busy, "工具选择");
             _stopRequested = false;
             _stopStopwatch = null;
             _requestCts = new CancellationTokenSource();
@@ -1595,7 +1718,7 @@ namespace UnityAiAssistant.Editor.UI
 
             try
             {
-                LLMClient client = new LLMClient(config);
+                LLMClient client = LLMRequestSettings.CreateClient(config);
                 LLMResult result = await client.SendChatAsync(
                     instruction,
                     _requestCts.Token,
@@ -1607,6 +1730,7 @@ namespace UnityAiAssistant.Editor.UI
                     return; // 窗口在等待期间被关闭
                 }
 
+                ApplyResultHeaderStatus(result);
                 if (result.IsSuccess)
                 {
                     _lastToolCalls = new List<ToolCall>(result.ToolCalls);
@@ -1648,6 +1772,7 @@ namespace UnityAiAssistant.Editor.UI
                 Debug.LogError($"[AI 助手] 工具选择时发生未预期异常：{ex}");
                 if (this != null)
                 {
+                    SetHeaderStatus(HeaderStatusKind.Error, ex.Message);
                     _lastToolCallStatus = $"工具选择失败：未预期异常：{ex.Message}";
                     AppendOutput($"[请求失败] 未预期异常：{ex.Message}\n\n");
                 }
@@ -1658,6 +1783,7 @@ namespace UnityAiAssistant.Editor.UI
                 CancellationTokenSource cts = _requestCts;
                 _requestCts = null;
                 _isSending = false;
+                ResetBusyHeaderStatus();
                 _isSelectingTool = false;
                 _stopRequested = false;
                 _stopStopwatch = null;
@@ -1712,6 +1838,7 @@ namespace UnityAiAssistant.Editor.UI
             {
                 _lastToolCallStatus = $"AI 操作失败：{config.ValidationError}";
                 AppendOutput($"> [AI 操作] {instruction}\n[配置错误] {config.ValidationError}\n\n");
+                SetHeaderStatus(HeaderStatusKind.Error, config.ValidationError);
                 return;
             }
 
@@ -1724,6 +1851,7 @@ namespace UnityAiAssistant.Editor.UI
 
             _isSending = true;
             _isRunningToolAgent = true;
+            SetHeaderStatus(HeaderStatusKind.Busy, "AI 操作");
             _stopRequested = false;
             _stopStopwatch = null;
             _requestCts = new CancellationTokenSource();
@@ -1738,7 +1866,7 @@ namespace UnityAiAssistant.Editor.UI
 
             try
             {
-                LLMClient client = new LLMClient(config);
+                LLMClient client = LLMRequestSettings.CreateClient(config);
                 while (round < ToolAgentPrompt.MaxToolRounds)
                 {
                     round++;
@@ -1758,6 +1886,7 @@ namespace UnityAiAssistant.Editor.UI
 
                     if (!result.IsSuccess)
                     {
+                        ApplyResultHeaderStatus(result);
                         if (result.Kind == LLMResult.ErrorKind.Cancelled)
                         {
                             _lastToolCallStatus = ToolAgentPrompt.FormatStoppedStatus();
@@ -1775,6 +1904,7 @@ namespace UnityAiAssistant.Editor.UI
 
                     if (!result.HasToolCalls)
                     {
+                        ApplyResultHeaderStatus(result);
                         string content = (result.Content ?? string.Empty).Trim();
                         if (round == 1)
                         {
@@ -1821,6 +1951,7 @@ namespace UnityAiAssistant.Editor.UI
 
                     if (!confirmed)
                     {
+                        SetHeaderStatus(HeaderStatusKind.Ready, null);
                         _lastToolCallStatus = ToolAgentPrompt.FormatConfirmCancelledStatus();
                         Debug.Log(ToolAgentPrompt.FormatConfirmCancelledLog(round));
                         AppendOutput($"[已取消] 第 {round} 轮工具调用未执行，场景未修改。\n\n");
@@ -1872,6 +2003,7 @@ namespace UnityAiAssistant.Editor.UI
                         return;
                     }
 
+                    ApplyResultHeaderStatus(summary);
                     if (summary.IsSuccess)
                     {
                         string content = (summary.Content ?? string.Empty).Trim();
@@ -1900,6 +2032,7 @@ namespace UnityAiAssistant.Editor.UI
                 Debug.LogError($"[AI 助手] AI 操作时发生未预期异常：{ex}");
                 if (this != null)
                 {
+                    SetHeaderStatus(HeaderStatusKind.Error, ex.Message);
                     _lastToolCallStatus = $"AI 操作失败：未预期异常：{ex.Message}";
                     AppendOutput($"[请求失败] 未预期异常：{ex.Message}\n\n");
                 }
@@ -1910,6 +2043,7 @@ namespace UnityAiAssistant.Editor.UI
                 CancellationTokenSource cts = _requestCts;
                 _requestCts = null;
                 _isSending = false;
+                ResetBusyHeaderStatus();
                 _isRunningToolAgent = false;
                 _stopRequested = false;
                 _stopStopwatch = null;
@@ -2426,6 +2560,7 @@ namespace UnityAiAssistant.Editor.UI
             if (!config.IsValid)
             {
                 AppendOutput($"> {question}\n[配置错误] {config.ValidationError}\n\n");
+                SetHeaderStatus(HeaderStatusKind.Error, config.ValidationError);
                 return;
             }
 
@@ -2453,6 +2588,7 @@ namespace UnityAiAssistant.Editor.UI
             _stopRequested = false;
             _stopStopwatch = null;
             _requestCts = new CancellationTokenSource();
+            SetHeaderStatus(HeaderStatusKind.Busy, "发送");
             AppendOutput($"> {question}\n");
             if (_attachSelectedScript)
             {
@@ -2469,7 +2605,7 @@ namespace UnityAiAssistant.Editor.UI
 
             try
             {
-                LLMClient client = new LLMClient(config);
+                LLMClient client = LLMRequestSettings.CreateClient(config);
                 LLMResult result = await client.SendChatStreamAsync(
                     prompt,
                     delta =>
@@ -2492,6 +2628,7 @@ namespace UnityAiAssistant.Editor.UI
                 }
 
                 // 已输出过内容时先换行再写状态，否则紧随问题下一行写，避免多出空行。
+                ApplyResultHeaderStatus(result);
                 string separator = receivedAnyDelta ? "\n" : string.Empty;
 
                 if (result.IsSuccess)
@@ -2529,6 +2666,7 @@ namespace UnityAiAssistant.Editor.UI
                 Debug.LogError($"[AI 助手] 发送时发生未预期异常：{ex}");
                 if (this != null)
                 {
+                    SetHeaderStatus(HeaderStatusKind.Error, ex.Message);
                     string separator = receivedAnyDelta ? "\n" : string.Empty;
                     AppendOutput($"{separator}[请求失败] 未预期异常：{ex.Message}\n\n");
                 }
@@ -2541,6 +2679,7 @@ namespace UnityAiAssistant.Editor.UI
                 CancellationTokenSource cts = _requestCts;
                 _requestCts = null;
                 _isSending = false;
+                ResetBusyHeaderStatus();
                 _stopRequested = false;
                 _stopStopwatch = null;
                 cts?.Dispose();

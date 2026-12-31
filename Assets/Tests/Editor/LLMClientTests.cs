@@ -364,5 +364,156 @@ namespace UnityAiAssistant.Editor.Tests
             StringAssert.Contains("\"messages\":" + messages + ",\"stream\":false", json);
             StringAssert.EndsWith(",\"tools\":[{\"type\":\"function\"}],\"tool_choice\":\"auto\"}", json);
         }
+
+        // ---------- W6-01：temperature 与默认 max_tokens ----------
+
+        [Test]
+        public void BuildRequestBody_WithTemperature_AppendsTemperatureField()
+        {
+            string json = LLMClient.BuildRequestBody(
+                "deepseek-chat", "hello", 1024, stream: false, systemPrompt: null, toolsJson: null, temperature: 0.7);
+
+            Assert.AreEqual(
+                "{\"model\":\"deepseek-chat\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}],\"stream\":false,\"max_tokens\":1024,\"temperature\":0.7}",
+                json);
+        }
+
+        [Test]
+        public void BuildRequestBody_WithNullTemperature_MatchesLegacyBody()
+        {
+            string json = LLMClient.BuildRequestBody(
+                "deepseek-chat", "hello", 1024, stream: false, systemPrompt: null, toolsJson: null, temperature: null);
+
+            Assert.AreEqual(
+                "{\"model\":\"deepseek-chat\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}],\"stream\":false,\"max_tokens\":1024}",
+                json);
+        }
+
+        [Test]
+        public void BuildRequestBody_WithTemperatureAndTools_AppendsBothOnce()
+        {
+            string json = LLMClient.BuildRequestBody(
+                "deepseek-chat", "hello", 1024, stream: true, systemPrompt: "sys", toolsJson: "[{\"type\":\"function\"}]", temperature: 0.3);
+
+            StringAssert.EndsWith(
+                ",\"stream\":true,\"max_tokens\":1024,\"temperature\":0.3,\"tools\":[{\"type\":\"function\"}],\"tool_choice\":\"auto\"}",
+                json);
+        }
+
+        [Test]
+        public void BuildRequestBody_TemperatureWholeNumber_OmitsTrailingZero()
+        {
+            string json = LLMClient.BuildRequestBody(
+                "deepseek-chat", "hello", 1024, false, null, null, temperature: 1.0);
+
+            StringAssert.EndsWith(",\"max_tokens\":1024,\"temperature\":1}", json);
+        }
+
+        [Test]
+        public void FormatTemperature_UsesInvariantCultureAndTwoDecimals()
+        {
+            Assert.AreEqual("0.7", LLMClient.FormatTemperature(0.7));
+            Assert.AreEqual("1", LLMClient.FormatTemperature(1.0));
+            Assert.AreEqual("0.35", LLMClient.FormatTemperature(0.35));
+            Assert.AreEqual("2", LLMClient.FormatTemperature(2.0));
+        }
+
+        [Test]
+        public void BuildMessagesRequestBody_WithTemperature_PlacesAfterMaxTokens()
+        {
+            string json = LLMClient.BuildMessagesRequestBody("deepseek-chat", SampleMessages, 1024, null, 0.5);
+
+            Assert.AreEqual(
+                "{\"model\":\"deepseek-chat\",\"messages\":" + SampleMessages + ",\"stream\":false,\"max_tokens\":1024,\"temperature\":0.5}",
+                json);
+        }
+
+        [Test]
+        public void BuildMessagesRequestBody_WithTemperatureAndTools_PlacesTemperatureBeforeTools()
+        {
+            string json = LLMClient.BuildMessagesRequestBody("deepseek-chat", SampleMessages, 2048, "[{\"type\":\"function\"}]", 0.2);
+
+            Assert.AreEqual(
+                "{\"model\":\"deepseek-chat\",\"messages\":" + SampleMessages +
+                ",\"stream\":false,\"max_tokens\":2048,\"temperature\":0.2,\"tools\":[{\"type\":\"function\"}],\"tool_choice\":\"auto\"}",
+                json);
+        }
+
+        [Test]
+        public void BuildMessagesRequestBody_WithNullTemperature_MatchesLegacyBody()
+        {
+            string json = LLMClient.BuildMessagesRequestBody("deepseek-chat", SampleMessages, 1024, null, null);
+
+            Assert.AreEqual(
+                "{\"model\":\"deepseek-chat\",\"messages\":" + SampleMessages + ",\"stream\":false,\"max_tokens\":1024}",
+                json);
+        }
+
+        [Test]
+        public void Constructor_WithTemperatureAndDefaultMaxTokens_StoresValues()
+        {
+            string missing = "Z:/not-exist-ai-assistant/w6-01-client-test.json";
+            LLMConfig config = LLMConfig.LoadFrom(missing, "test-key", null, missing);
+
+            LLMClient client = new LLMClient(config, timeoutSeconds: 60, temperature: 0.7, defaultMaxTokens: 2048);
+
+            Assert.AreEqual(60, client.TimeoutSeconds);
+            Assert.AreEqual(0.7, client.Temperature.Value, 0.0001);
+            Assert.AreEqual(2048, client.DefaultRequestMaxTokens);
+        }
+
+        [Test]
+        public void Constructor_WithoutTemperature_LeavesTemperatureNullAndDefaultMaxTokens()
+        {
+            string missing = "Z:/not-exist-ai-assistant/w6-01-client-test.json";
+            LLMConfig config = LLMConfig.LoadFrom(missing, "test-key", null, missing);
+
+            LLMClient client = new LLMClient(config);
+
+            Assert.IsNull(client.Temperature);
+            Assert.AreEqual(LLMClient.DefaultMaxTokens, client.DefaultRequestMaxTokens);
+            Assert.AreEqual(LLMClient.DefaultTimeoutSeconds, client.TimeoutSeconds);
+        }
+
+        [Test]
+        public void Constructor_InvalidTemperature_Throws()
+        {
+            string missing = "Z:/not-exist-ai-assistant/w6-01-client-test.json";
+            LLMConfig config = LLMConfig.LoadFrom(missing, "test-key", null, missing);
+
+            Assert.Throws<System.ArgumentOutOfRangeException>(() => new LLMClient(config, temperature: -0.1));
+            Assert.Throws<System.ArgumentOutOfRangeException>(() => new LLMClient(config, temperature: 2.1));
+            Assert.Throws<System.ArgumentOutOfRangeException>(() => new LLMClient(config, temperature: double.NaN));
+        }
+
+        [Test]
+        public void Constructor_NonPositiveDefaultMaxTokens_Throws()
+        {
+            string missing = "Z:/not-exist-ai-assistant/w6-01-client-test.json";
+            LLMConfig config = LLMConfig.LoadFrom(missing, "test-key", null, missing);
+
+            Assert.Throws<System.ArgumentOutOfRangeException>(() => new LLMClient(config, defaultMaxTokens: 0));
+            Assert.Throws<System.ArgumentOutOfRangeException>(() => new LLMClient(config, defaultMaxTokens: -5));
+        }
+
+        [Test]
+        public void FormatRequestParamsLog_WithTemperature_ShowsTemperatureMaxTokensAndTimeout()
+        {
+            // 验收要求：请求日志第一行要能直接看到生效参数，不依赖展开长请求体。
+            Assert.AreEqual(
+                "temperature=0.5，max_tokens=2048，超时=60s",
+                LLMClient.FormatRequestParamsLog(0.5, 2048, 60));
+            Assert.AreEqual(
+                "temperature=1，max_tokens=1024，超时=30s",
+                LLMClient.FormatRequestParamsLog(1.0, 1024, 30));
+        }
+
+        [Test]
+        public void FormatRequestParamsLog_WithoutTemperature_ShowsUnset()
+        {
+            Assert.AreEqual(
+                "temperature=未设置，max_tokens=1024，超时=30s",
+                LLMClient.FormatRequestParamsLog(null, 1024, 30));
+        }
     }
 }

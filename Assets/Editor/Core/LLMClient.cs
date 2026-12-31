@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -36,6 +37,9 @@ namespace UnityAiAssistant.Editor.Core
     /// - W5-04：新增 <see cref="SendChatWithMessagesAsync"/>：用完整 messages JSON 数组发起非流式请求（工具调用多轮对话：
     ///   system / user / assistant(tool_calls) / tool），toolsJson 可继续携带或在总结轮传 null；重试 / 取消 / 解析逻辑与
     ///   <see cref="SendChatAsync"/> 共用同一个重试循环。
+    /// - W6-01：支持请求参数 temperature 与默认 max_tokens：构造函数可传入可选的 temperature（0~2，传 null 时请求体不带
+    ///   temperature 字段，与旧版逐字节一致）与 defaultMaxTokens；三个 Send* 方法不显式传 maxTokens（或传 0）时使用
+    ///   defaultMaxTokens。窗口通过 <see cref="LLMRequestSettings.CreateClient"/> 创建客户端，改设置后下一次请求立即生效。
     /// </summary>
     public sealed class LLMClient
     {
@@ -49,6 +53,8 @@ namespace UnityAiAssistant.Editor.Core
         private readonly int _timeoutSeconds;
         private readonly int _maxRetries;
         private readonly int _retryBaseDelayMilliseconds;
+        private readonly double? _temperature;
+        private readonly int _defaultMaxTokens;
 
         /// <summary>单次请求超时（秒）。</summary>
         public int TimeoutSeconds => _timeoutSeconds;
@@ -56,11 +62,21 @@ namespace UnityAiAssistant.Editor.Core
         /// <summary>失败后最多自动重试次数（总尝试次数 = MaxRetries + 1）。</summary>
         public int MaxRetries => _maxRetries;
 
+        /// <summary>W6-01：请求体里的 temperature；为 null 表示不带该字段（保持旧请求体逐字节一致）。</summary>
+        public double? Temperature => _temperature;
+
+        /// <summary>W6-01：调用方未显式指定 maxTokens 时使用的默认值（与常量 <see cref="DefaultMaxTokens"/> 区分：这里可被设置覆盖）。</summary>
+        public int DefaultRequestMaxTokens => _defaultMaxTokens;
+
+        /// <param name="temperature">W6-01：可选温度（0 ~ 2）；为 null 时请求体不带 temperature 字段（旧行为不变）。</param>
+        /// <param name="defaultMaxTokens">W6-01：未显式指定 maxTokens 时使用的默认最大 token（默认 1024）。</param>
         public LLMClient(
             LLMConfig config,
             int timeoutSeconds = DefaultTimeoutSeconds,
             int maxRetries = DefaultMaxRetries,
-            int retryBaseDelayMilliseconds = DefaultRetryBaseDelayMilliseconds)
+            int retryBaseDelayMilliseconds = DefaultRetryBaseDelayMilliseconds,
+            double? temperature = null,
+            int defaultMaxTokens = DefaultMaxTokens)
         {
             _config = config ?? throw new ArgumentNullException(nameof(config));
             if (timeoutSeconds <= 0)
@@ -75,10 +91,20 @@ namespace UnityAiAssistant.Editor.Core
             {
                 throw new ArgumentOutOfRangeException(nameof(retryBaseDelayMilliseconds), "重试间隔不能为负数。");
             }
+            if (temperature.HasValue && (double.IsNaN(temperature.Value) || temperature.Value < 0 || temperature.Value > 2))
+            {
+                throw new ArgumentOutOfRangeException(nameof(temperature), "温度必须在 0 ~ 2 之间。");
+            }
+            if (defaultMaxTokens <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(defaultMaxTokens), "max_tokens 必须大于 0。");
+            }
 
             _timeoutSeconds = timeoutSeconds;
             _maxRetries = maxRetries;
             _retryBaseDelayMilliseconds = retryBaseDelayMilliseconds;
+            _temperature = temperature;
+            _defaultMaxTokens = defaultMaxTokens;
         }
 
         /// <summary>
@@ -109,12 +135,12 @@ namespace UnityAiAssistant.Editor.Core
                 return LLMResult.Failure(LLMResult.ErrorKind.Cancelled, "请求已取消。");
             }
 
-            string requestJson = BuildRequestBody(_config.Model, prompt, DefaultMaxTokens, stream: false, systemPrompt: systemPrompt, toolsJson: toolsJson);
+            string requestJson = BuildRequestBody(_config.Model, prompt, _defaultMaxTokens, stream: false, systemPrompt: systemPrompt, toolsJson: toolsJson, temperature: _temperature);
             string url = _config.ChatCompletionsUrl;
 
             // 验收要求：请求体打印到 Console，且与 curl / Postman 验证过的一致（请求体不含 Key）。
             string toolsLog = string.IsNullOrWhiteSpace(toolsJson) ? string.Empty : $"，已附带工具定义（{toolsJson.Trim().Length} 字符）";
-            Debug.Log($"{LogPrefix} POST {url}（{DescribeSystemPrompt(systemPrompt)}{toolsLog}）\n请求体: {requestJson}");
+            Debug.Log($"{LogPrefix} POST {url}（{FormatRequestParamsLog(_temperature, _defaultMaxTokens, _timeoutSeconds)}，{DescribeSystemPrompt(systemPrompt)}{toolsLog}）\n请求体: {requestJson}");
 
             return await SendRequestWithRetryAsync(url, requestJson, cancellationToken);
         }
@@ -128,22 +154,26 @@ namespace UnityAiAssistant.Editor.Core
         /// <param name="messagesJson">完整的 messages JSON 数组（非空）。</param>
         /// <param name="cancellationToken">用于取消请求（含重试等待）。</param>
         /// <param name="toolsJson">可选 tools JSON 数组；为 null / 空白时不发 tools 字段。</param>
-        /// <param name="maxTokens">本次请求的 max_tokens（默认 <see cref="DefaultMaxTokens"/>）。</param>
+        /// <param name="maxTokens">
+        /// 本次请求的 max_tokens；传 0（默认）时使用客户端的 <see cref="DefaultRequestMaxTokens"/>（W6-01 起由窗口设置决定，默认等于 <see cref="DefaultMaxTokens"/>）。
+        /// </param>
         public async Task<LLMResult> SendChatWithMessagesAsync(
             string messagesJson,
             CancellationToken cancellationToken = default,
             string toolsJson = null,
-            int maxTokens = DefaultMaxTokens)
+            int maxTokens = 0)
         {
             if (string.IsNullOrWhiteSpace(messagesJson))
             {
                 throw new ArgumentException("messagesJson 不能为空。", nameof(messagesJson));
             }
 
-            if (maxTokens <= 0)
+            if (maxTokens < 0)
             {
                 throw new ArgumentOutOfRangeException(nameof(maxTokens), "max_tokens 必须大于 0。");
             }
+
+            int effectiveMaxTokens = maxTokens == 0 ? _defaultMaxTokens : maxTokens;
 
             if (!_config.IsValid)
             {
@@ -155,12 +185,12 @@ namespace UnityAiAssistant.Editor.Core
                 return LLMResult.Failure(LLMResult.ErrorKind.Cancelled, "请求已取消。");
             }
 
-            string requestJson = BuildMessagesRequestBody(_config.Model, messagesJson, maxTokens, toolsJson);
+            string requestJson = BuildMessagesRequestBody(_config.Model, messagesJson, effectiveMaxTokens, toolsJson, _temperature);
             string url = _config.ChatCompletionsUrl;
             string toolsLog = string.IsNullOrWhiteSpace(toolsJson)
                 ? "，不带 tools（总结轮）"
                 : $"，已附带工具定义（{toolsJson.Trim().Length} 字符）";
-            Debug.Log($"{LogPrefix} POST {url}（多轮消息{toolsLog}）\n请求体: {requestJson}");
+            Debug.Log($"{LogPrefix} POST {url}（多轮消息，{FormatRequestParamsLog(_temperature, effectiveMaxTokens, _timeoutSeconds)}{toolsLog}）\n请求体: {requestJson}");
 
             return await SendRequestWithRetryAsync(url, requestJson, cancellationToken);
         }
@@ -243,20 +273,22 @@ namespace UnityAiAssistant.Editor.Core
         /// <param name="cancellationToken">用于取消请求（含重试等待与空闲等待）。</param>
         /// <param name="systemPrompt">可选 System Prompt（W3-03）；为 null 或空白时请求体只有 user 消息。</param>
         /// <param name="maxTokens">
-        /// 本次请求的 max_tokens（默认 <see cref="DefaultMaxTokens"/>）。W5-01 修正：生成完整脚本容易超过 1024 tokens，
-        /// 调用方可传入更大的值，避免回复在代码中间被截断（finish_reason = "length"）。
+        /// 本次请求的 max_tokens；传 0（默认）时使用客户端的 <see cref="DefaultRequestMaxTokens"/>（W6-01 起由窗口设置决定，默认等于 <see cref="DefaultMaxTokens"/>）。
+        /// W5-01 修正：生成完整脚本容易超过 1024 tokens，调用方可传入更大的值，避免回复在代码中间被截断（finish_reason = "length"）。
         /// </param>
-        public async Task<LLMResult> SendChatStreamAsync(string prompt, Action<string> onDelta, CancellationToken cancellationToken = default, string systemPrompt = null, int maxTokens = DefaultMaxTokens)
+        public async Task<LLMResult> SendChatStreamAsync(string prompt, Action<string> onDelta, CancellationToken cancellationToken = default, string systemPrompt = null, int maxTokens = 0)
         {
             if (string.IsNullOrWhiteSpace(prompt))
             {
                 throw new ArgumentException("prompt 不能为空。", nameof(prompt));
             }
 
-            if (maxTokens <= 0)
+            if (maxTokens < 0)
             {
                 throw new ArgumentOutOfRangeException(nameof(maxTokens), "max_tokens 必须大于 0。");
             }
+
+            int effectiveMaxTokens = maxTokens == 0 ? _defaultMaxTokens : maxTokens;
 
             if (!_config.IsValid)
             {
@@ -268,9 +300,9 @@ namespace UnityAiAssistant.Editor.Core
                 return LLMResult.Failure(LLMResult.ErrorKind.Cancelled, "请求已取消。");
             }
 
-            string requestJson = BuildRequestBody(_config.Model, prompt, maxTokens, stream: true, systemPrompt: systemPrompt);
+            string requestJson = BuildRequestBody(_config.Model, prompt, effectiveMaxTokens, stream: true, systemPrompt: systemPrompt, toolsJson: null, temperature: _temperature);
             string url = _config.ChatCompletionsUrl;
-            Debug.Log($"{LogPrefix} POST {url}（流式，max_tokens={maxTokens}，{DescribeSystemPrompt(systemPrompt)}）\n请求体: {requestJson}");
+            Debug.Log($"{LogPrefix} POST {url}（流式，{FormatRequestParamsLog(_temperature, effectiveMaxTokens, _timeoutSeconds)}，{DescribeSystemPrompt(systemPrompt)}）\n请求体: {requestJson}");
 
             int totalAttempts = _maxRetries + 1;
             LLMResult lastResult = null;
@@ -744,8 +776,10 @@ namespace UnityAiAssistant.Editor.Core
         /// W5-03：拼装请求体 JSON，支持可选 tools。
         /// toolsJson 为 null / 空白时输出与旧版逐字节一致；传入时在闭合大括号前追加
         /// `"tools":[...],"tool_choice":"auto"`（JsonUtility 不能直接嵌入原始 JSON 对象，所以这里做字符串拼接）。
+        /// W6-01：新增可选 temperature；为 null 时不带 temperature 字段（旧请求体逐字节不变），传入时在闭合大括号前
+        /// 追加 `,"temperature":0.7`（排在 tools 之前，数字用不变文化格式化，避免中文系统出现逗号小数点）。
         /// </summary>
-        internal static string BuildRequestBody(string model, string prompt, int maxTokens, bool stream, string systemPrompt, string toolsJson)
+        internal static string BuildRequestBody(string model, string prompt, int maxTokens, bool stream, string systemPrompt, string toolsJson, double? temperature = null)
         {
             ChatMessage userMessage = new ChatMessage { role = "user", content = prompt };
             ChatMessage[] messages = string.IsNullOrWhiteSpace(systemPrompt)
@@ -765,26 +799,40 @@ namespace UnityAiAssistant.Editor.Core
             };
             string json = JsonUtility.ToJson(body);
 
-            if (string.IsNullOrWhiteSpace(toolsJson))
+            StringBuilder extras = new StringBuilder();
+            if (temperature.HasValue)
+            {
+                extras.Append(",\"temperature\":").Append(FormatTemperature(temperature.Value));
+            }
+            if (!string.IsNullOrWhiteSpace(toolsJson))
+            {
+                extras.Append(",\"tools\":").Append(toolsJson.Trim()).Append(",\"tool_choice\":\"auto\"");
+            }
+
+            if (extras.Length == 0)
             {
                 return json;
             }
 
-            string trimmedTools = toolsJson.Trim();
-            return json.Substring(0, json.Length - 1) + ",\"tools\":" + trimmedTools + ",\"tool_choice\":\"auto\"}";
+            return json.Substring(0, json.Length - 1) + extras + "}";
         }
 
         /// <summary>
         /// W5-04：用完整 messages JSON 数组拼装非流式请求体（多轮工具对话）。
         /// 字段顺序与旧请求体一致：model / messages / stream:false / max_tokens，可选 tools + tool_choice。
         /// JsonUtility 不能直接嵌入原始 JSON 数组，所以 messages 与 tools 做字符串拼接（与 W5-03 的 tools 处理一致）。
+        /// W6-01：新增可选 temperature（在 max_tokens 之后、tools 之前）；为 null 时不带该字段。
         /// </summary>
-        internal static string BuildMessagesRequestBody(string model, string messagesJson, int maxTokens, string toolsJson)
+        internal static string BuildMessagesRequestBody(string model, string messagesJson, int maxTokens, string toolsJson, double? temperature = null)
         {
             StringBuilder builder = new StringBuilder();
             builder.Append("{\"model\":\"").Append(EditorToolDefinitions.EscapeJsonString(model ?? string.Empty)).Append("\",\"messages\":");
             builder.Append((messagesJson ?? string.Empty).Trim());
             builder.Append(",\"stream\":false,\"max_tokens\":").Append(maxTokens);
+            if (temperature.HasValue)
+            {
+                builder.Append(",\"temperature\":").Append(FormatTemperature(temperature.Value));
+            }
             if (!string.IsNullOrWhiteSpace(toolsJson))
             {
                 builder.Append(",\"tools\":").Append(toolsJson.Trim()).Append(",\"tool_choice\":\"auto\"");
@@ -792,6 +840,23 @@ namespace UnityAiAssistant.Editor.Core
 
             builder.Append('}');
             return builder.ToString();
+        }
+
+        /// <summary>W6-01：JSON 里的 temperature 数值格式（不变文化 + 最多两位小数：0.7 → "0.7"，1.0 → "1"）。</summary>
+        internal static string FormatTemperature(double temperature)
+        {
+            return temperature.ToString("0.##", CultureInfo.InvariantCulture);
+        }
+
+        /// <summary>
+        /// W6-01：请求日志第一行的「生效参数」摘要，例如 "temperature=0.5，max_tokens=2048，超时=60s"。
+        /// 放在第一行是为了在 Console 列表里不展开日志就能直接核对本次请求实际使用的参数
+        /// （请求体 JSON 很长，max_tokens / temperature 在末尾，容易被长文本淹没）；temperature 为 null 时显示「未设置」。
+        /// </summary>
+        internal static string FormatRequestParamsLog(double? temperature, int maxTokens, int timeoutSeconds)
+        {
+            string temperatureText = temperature.HasValue ? FormatTemperature(temperature.Value) : "未设置";
+            return $"temperature={temperatureText}，max_tokens={maxTokens}，超时={timeoutSeconds}s";
         }
 
         /// <summary>日志里标注本次请求是否带 System Prompt（含字符数），方便在 Console 区分对比的两组请求。</summary>

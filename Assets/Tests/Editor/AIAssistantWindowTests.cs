@@ -1,5 +1,6 @@
 using NUnit.Framework;
 using UnityAiAssistant.Editor.Core;
+using UnityEditor;
 using UnityAiAssistant.Editor.UI;
 
 namespace UnityAiAssistant.Editor.Tests
@@ -268,6 +269,45 @@ namespace UnityAiAssistant.Editor.Tests
             StringAssert.Contains("已到最底部", marker);
             StringAssert.Contains("输出共 1 行", marker);
             StringAssert.Contains("13 字符", marker);
+        }
+
+        // ---------- W6-01：窗口顶部状态条（就绪 / 请求中 / 出错） ----------
+
+        [Test]
+        public void FormatHeaderStatus_Ready_ShowsReady()
+        {
+            Assert.AreEqual("就绪", AIAssistantWindow.FormatHeaderStatus(AIAssistantWindow.HeaderStatusKind.Ready, null));
+            Assert.AreEqual("就绪", AIAssistantWindow.FormatHeaderStatus(AIAssistantWindow.HeaderStatusKind.Ready, "多余的说明"));
+            Assert.AreEqual(MessageType.None, AIAssistantWindow.GetHeaderStatusMessageType(AIAssistantWindow.HeaderStatusKind.Ready));
+        }
+
+        [Test]
+        public void FormatHeaderStatus_BusyWithoutDetail_ShowsRequesting()
+        {
+            Assert.AreEqual("请求中…", AIAssistantWindow.FormatHeaderStatus(AIAssistantWindow.HeaderStatusKind.Busy, null));
+            Assert.AreEqual("请求中…", AIAssistantWindow.FormatHeaderStatus(AIAssistantWindow.HeaderStatusKind.Busy, "   "));
+            Assert.AreEqual(MessageType.Info, AIAssistantWindow.GetHeaderStatusMessageType(AIAssistantWindow.HeaderStatusKind.Busy));
+        }
+
+        [Test]
+        public void FormatHeaderStatus_BusyWithDetail_ShowsOperationName()
+        {
+            Assert.AreEqual("请求中…（生成脚本）", AIAssistantWindow.FormatHeaderStatus(AIAssistantWindow.HeaderStatusKind.Busy, " 生成脚本 "));
+            Assert.AreEqual("请求中…（AI 操作）", AIAssistantWindow.FormatHeaderStatus(AIAssistantWindow.HeaderStatusKind.Busy, "AI 操作"));
+        }
+
+        [Test]
+        public void FormatHeaderStatus_ErrorWithDetail_ShowsReason()
+        {
+            Assert.AreEqual("出错：未配置 API Key", AIAssistantWindow.FormatHeaderStatus(AIAssistantWindow.HeaderStatusKind.Error, " 未配置 API Key "));
+            Assert.AreEqual(MessageType.Error, AIAssistantWindow.GetHeaderStatusMessageType(AIAssistantWindow.HeaderStatusKind.Error));
+        }
+
+        [Test]
+        public void FormatHeaderStatus_ErrorWithoutDetail_ShowsUnknownError()
+        {
+            Assert.AreEqual("出错：未知错误", AIAssistantWindow.FormatHeaderStatus(AIAssistantWindow.HeaderStatusKind.Error, null));
+            Assert.AreEqual("出错：未知错误", AIAssistantWindow.FormatHeaderStatus(AIAssistantWindow.HeaderStatusKind.Error, "  "));
         }
     }
 }

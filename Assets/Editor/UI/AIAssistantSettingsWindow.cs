@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.IO;
 using UnityAiAssistant.Editor.Core;
 using UnityEditor;
@@ -7,11 +8,14 @@ using UnityEngine;
 namespace UnityAiAssistant.Editor.UI
 {
     /// <summary>
-    /// AI 助手设置页（W2-04）：
+    /// AI 助手设置页（W2-04，W6-01 扩展请求参数）：
     /// - 展示当前配置是否可用、Key 来源与掩码（永不显示完整 Key）；
+    /// - 配置连接参数：Base URL、Model（即模型名）、API Key（PasswordField 输入，不回填已有 Key）；
     /// - 支持「临时使用」Key（仅本次会话、只存内存，不写磁盘）；
     /// - 支持保存到仓库外本地配置（默认 %APPDATA%\UnityAiAssistant\ai-assistant.json，路径存 EditorPrefs）；
-    /// - 支持迁移旧版 UserSettings 配置、删除本地配置、修改/恢复配置路径。
+    /// - 支持迁移旧版 UserSettings 配置、删除本地配置、修改/恢复配置路径；
+    /// - W6-01：请求参数（温度 / 最大 token / 超时）存 EditorPrefs，「应用请求参数」后无需重启、无需重编译，
+    ///   下一次请求立即按新参数发出（见 <see cref="LLMRequestSettings"/>）。
     /// </summary>
     public class AIAssistantSettingsWindow : EditorWindow
     {
@@ -22,6 +26,9 @@ namespace UnityAiAssistant.Editor.UI
         private string _model = LLMConfig.DefaultModel;
         private string _apiKeyInput = string.Empty;
         private string _configPath = string.Empty;
+        private double _temperature = LLMRequestSettings.DefaultTemperature;
+        private int _maxTokens = LLMRequestSettings.DefaultMaxTokens;
+        private int _timeoutSeconds = LLMRequestSettings.DefaultTimeoutSeconds;
         private string _statusMessage = string.Empty;
         private MessageType _statusType = MessageType.Info;
         private Vector2 _scroll;
@@ -31,7 +38,7 @@ namespace UnityAiAssistant.Editor.UI
         public static void Open()
         {
             AIAssistantSettingsWindow window = GetWindow<AIAssistantSettingsWindow>(WindowTitle);
-            window.minSize = new Vector2(480f, 460f);
+            window.minSize = new Vector2(480f, 580f);
             window.ReloadFields();
             window.Show();
         }
@@ -48,6 +55,9 @@ namespace UnityAiAssistant.Editor.UI
             _model = config.Model;
             _apiKeyInput = string.Empty;
             _configPath = LLMConfig.GetConfiguredConfigPath();
+            _temperature = LLMRequestSettings.Temperature;
+            _maxTokens = LLMRequestSettings.MaxTokens;
+            _timeoutSeconds = LLMRequestSettings.TimeoutSeconds;
             Repaint();
         }
 
@@ -65,6 +75,8 @@ namespace UnityAiAssistant.Editor.UI
             DrawCurrentState();
             EditorGUILayout.Space(6f);
             DrawEditorFields();
+            EditorGUILayout.Space(6f);
+            DrawRequestSettings();
             EditorGUILayout.Space(6f);
             DrawKeyActions();
             EditorGUILayout.Space(6f);
@@ -127,9 +139,89 @@ namespace UnityAiAssistant.Editor.UI
         {
             EditorGUILayout.LabelField("连接参数", EditorStyles.boldLabel);
             _baseUrl = EditorGUILayout.TextField("Base URL", _baseUrl);
-            _model = EditorGUILayout.TextField("Model", _model);
+            _model = EditorGUILayout.TextField("模型名（Model）", _model);
             _apiKeyInput = EditorGUILayout.PasswordField("API Key", _apiKeyInput);
             EditorGUILayout.LabelField("API Key 输入框不会回填已有 Key；留空表示不修改。", EditorStyles.miniLabel);
+        }
+
+        /// <summary>
+        /// W6-01：请求参数区——温度（滑块 0~2）、最大 token、超时；点「应用请求参数」写入 EditorPrefs（越界值自动钳制），
+        /// 并提示「无需重启，下一次请求立即生效」。另提供「恢复默认请求参数」。
+        /// </summary>
+        private void DrawRequestSettings()
+        {
+            EditorGUILayout.LabelField("请求参数（存 EditorPrefs，应用后下一次请求立即生效）", EditorStyles.boldLabel);
+
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                _temperature = EditorGUILayout.Slider(
+                    "温度（temperature）",
+                    (float)_temperature,
+                    (float)LLMRequestSettings.MinTemperature,
+                    (float)LLMRequestSettings.MaxTemperature);
+                GUILayout.Label(_temperature.ToString("0.00", CultureInfo.InvariantCulture), GUILayout.Width(42f));
+            }
+
+            _maxTokens = EditorGUILayout.IntField("最大 token（max_tokens）", _maxTokens);
+            _timeoutSeconds = EditorGUILayout.IntField("超时（秒）", _timeoutSeconds);
+
+            EditorGUILayout.LabelField(
+                string.Format(
+                    CultureInfo.InvariantCulture,
+                    "范围：温度 {0:0.#}~{1:0.#}（默认 {2:0.#}，代码审查 / 生成脚本可调低到 0.2~0.5 更稳定）；" +
+                    "最大 token {3}~{4}（默认 {5}，生成脚本至少用 {6}）；" +
+                    "超时 {7}~{8} 秒（默认 {9}，流式请求按「多久没收到新内容」计）。",
+                    LLMRequestSettings.MinTemperature,
+                    LLMRequestSettings.MaxTemperature,
+                    LLMRequestSettings.DefaultTemperature,
+                    LLMRequestSettings.MinMaxTokens,
+                    LLMRequestSettings.MaxMaxTokens,
+                    LLMRequestSettings.DefaultMaxTokens,
+                    ScriptGenerationPrompt.MaxTokens,
+                    LLMRequestSettings.MinTimeoutSeconds,
+                    LLMRequestSettings.MaxTimeoutSeconds,
+                    LLMRequestSettings.DefaultTimeoutSeconds),
+                EditorStyles.wordWrappedMiniLabel);
+
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                if (GUILayout.Button("应用请求参数", GUILayout.Height(24f)))
+                {
+                    ApplyRequestSettings();
+                }
+
+                if (GUILayout.Button("恢复默认请求参数", GUILayout.Height(24f)))
+                {
+                    LLMRequestSettings.ResetToDefaults();
+                    ReloadFields();
+                    SetStatus(
+                        $"已恢复默认请求参数：{LLMRequestSettings.FormatSummary()}。无需重启，下一次请求立即生效。",
+                        MessageType.Info);
+                }
+            }
+        }
+
+        /// <summary>把界面上的温度 / 最大 token / 超时钳制后写入 EditorPrefs（越界会给出提示）。</summary>
+        private void ApplyRequestSettings()
+        {
+            double clampedTemperature = LLMRequestSettings.ClampTemperature(_temperature);
+            int clampedMaxTokens = LLMRequestSettings.ClampMaxTokens(_maxTokens);
+            int clampedTimeoutSeconds = LLMRequestSettings.ClampTimeoutSeconds(_timeoutSeconds);
+            bool clamped = Math.Abs(clampedTemperature - _temperature) > 0.0001
+                || clampedMaxTokens != _maxTokens
+                || clampedTimeoutSeconds != _timeoutSeconds;
+
+            LLMRequestSettings.Temperature = clampedTemperature;
+            LLMRequestSettings.MaxTokens = clampedMaxTokens;
+            LLMRequestSettings.TimeoutSeconds = clampedTimeoutSeconds;
+            _temperature = LLMRequestSettings.Temperature;
+            _maxTokens = LLMRequestSettings.MaxTokens;
+            _timeoutSeconds = LLMRequestSettings.TimeoutSeconds;
+
+            string clampNote = clamped ? "\n（超出范围的值已自动钳制到允许范围）" : string.Empty;
+            SetStatus(
+                $"已应用请求参数：{LLMRequestSettings.FormatSummary()}。无需重启，下一次请求立即生效。{clampNote}",
+                MessageType.Info);
         }
 
         private void DrawKeyActions()
