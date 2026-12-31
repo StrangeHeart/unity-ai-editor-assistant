@@ -34,7 +34,7 @@ docs/
   ARCHITECTURE.md        # 项目说明与架构（时间线 / 调用流程 / 脚本说明 / 扩展约定）
   weekly/                # 周复盘 week1.md ~ week5.md（+ _template.md）
   practice/              # 练习与实现记录（W1 ~ W6）
-  demo/                  # W5-06 demo v1 脚本 / 分镜 / 录制清单（demo-v1.mp4 由本机录制后放入）
+  demo/                  # W5-06 demo v1 脚本 / 分镜 / 录制清单（视频 demo-v1.mp4 12-31 决定暂时跳过，需要时按清单录制）
 AGENTS.md                # 本文件
 README.md
 ```

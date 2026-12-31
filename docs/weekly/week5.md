@@ -25,7 +25,7 @@
 | W5-03 定义工具（Function Calling）Schema | ✅ 12-30 | 新增 `EditorToolDefinition.cs`（`ToolParameter` 参数 Schema 工厂 `String` / `EnumString` / `NumberArray` + `EditorToolDefinition`）、`EditorToolDefinitions.cs`（4 个工具 `create_object(prefabName,name,position)` / `rename_objects(keyword,prefix)` / `set_property(name,property,value)`（13 项枚举）/ `add_component(name,component)` 中文 Schema + `SystemPrompt` + 紧凑 / 缩进 JSON 导出）、`ToolCall.cs`；仓库根新增 `tools.json`（4 工具缩进版 5,416 字节 / 4,026 字符，单测逐字符比对防漂移）；`LLMResult` 新增 `ToolCalls` / `HasToolCalls`；`LLMClient.SendChatAsync` 新增可选 `toolsJson`（请求体追加 `"tools":[...],"tool_choice":"auto"`，不传时与旧请求体逐字节一致），`ParseResponse` 解析 `choices[0].message.tool_calls`（跳过残缺项，请求 / 响应 DTO 分离）；窗口「工具调用（只选择，不执行）」区 + 「测试工具选择」；真实接口两轮 5/5 返回预期 tool call；新增 `EditorToolDefinitionsTests` 23 + `ToolCallTests` 17 + `LLMClientTests` 10（361 → **411**）；记录 `docs/practice/W5-03-tool-schema-notes.md`；提交 `60873b5` + 文档 `76d781d` |
 | W5-04 实现本地工具执行器与两轮回调 | ✅ 12-30 | 新增 `ToolArguments.cs`（手写最小 JSON 解析）、`ToolInvocation.cs`（`ToolKind` + 4 工具参数校验：未知工具 / 缺参 / 空值 / 类型 / `position` 三元组 / `property` 13 项枚举）、`ToolExecutionResult.cs`（`{"ok","tool","message","affected"}` + ✓/✗ 行 + 日志 + 统计）、`ToolConversation.cs`（多轮 messages：system / user / assistant(`tool_calls`) / tool，`arguments` 二次转义、缺失 id 用 `call_N`、`ToMessagesJson(systemPromptOverride)`）、`ToolAgentPrompt.cs`（执行 Prompt「未完成继续调用工具、完成再总结」、`MaxToolRounds = 3`、确认框与全部文案）、`ToolExecutor.cs`（**唯一改场景入口**：`create_object` 内置几何体或 `Assets/` 预制体、`rename_objects` 遍历激活场景含未激活且跳过已带前缀、`set_property` 13 项属性、`add_component` 反射按类名查找且已存在不重复添加；每次调用 `IncrementCurrentGroup` + `CollapseUndoOperations` 合成一个 Undo 组；找不到对象 / 组件 / 预制体 / 标签或参数非法只报错不改场景）；`LLMClient` 抽出 `SendRequestWithRetryAsync`，新增 `SendChatWithMessagesAsync` + `BuildMessagesRequestBody`；窗口「工具调用」区改「W5-04：确认后执行 + 结果回传」+ 「执行 AI 操作」+ `RunToolAgentAsync`（每轮 `DisplayDialog` 确认 → 执行 → 回传 → 继续 / 总结，到上限不带 tools 强制总结）；真实接口 3 轮跑通（`rename_objects` → `set_property` → 中文总结）；新增 `ToolInvocationTests` 25 + `ToolExecutionResultTests` 10 + `ToolConversationTests` 18 + `LLMClientTests` 5（411 → **469**）；记录 `docs/practice/W5-04-tool-executor-notes.md`；提交 `e70a9cf` + 文档 `b105251` |
 | W5-05 端到端测试与失败场景 | ✅ 12-31 | 5 条自然语言指令真实接口端到端试跑 **5/5**（验收线 ≥ 4/5）：多步「给所有 Cube 加 Prop_ 前缀并标记 static」3 轮 3 调用、创建 `Player`、给 `Sphere` 加 `Rigidbody`、模糊「把场景整理一下」不调工具直接追问、错误对象 `Wall` 记 1 次失败并如实报错且场景不变；`ToolAgentPrompt.SystemPrompt` 末尾加模糊 / 错误指令护栏；`FormatCompletedStatus/Log` 新增 `failedCount`（有失败写「成功 X 个，失败 Y 个，失败调用未修改场景；成功的改动可 Ctrl+Z 撤销」）；窗口 `RunToolAgentAsync` 累加失败数；`ToolExecutor` 失败 / 异常时 `Undo.RevertAllDownToGroup(undoGroup)` 回滚本次 Undo 组且成功才 `CollapseUndoOperations`（失败不留空撤销记录）、异常文案「已回滚本次改动，场景未修改」、`set_property(tag)` 先用 `IsTagDefined`（`InternalEditorUtility.tags`）预校验；新增 `ToolExecutorTests` 18 个（真实 `ToolExecutor`：改名 / 属性 / 组件 / 创建 / 未知工具 / 非法参数 / 失败不留空 Undo 组 / 一次 Ctrl+Z 整体撤销；复用 EditMode 运行器临时 untitled 场景）；`ToolConversationTests` 18 → 20（469 → **489**）；无头 Unity 验证 489/489 passed；记录 `docs/practice/W5-05-e2e-failure-notes.md`；提交 `5bec679` + 文档 `54bc03b` |
-| W5-06 第 5 周复盘 + 录制 demo | ✅ 12-31 | 本篇 `docs/weekly/week5.md`（量化数据：5 条指令 5/5、3 个生成脚本编译 0/0、4 轮真实接口试跑、测试 280 → 489）；`docs/demo/README.md`（demo v1 的 3 句旁白脚本 / 分镜时间轴 / 录制步骤 / 检查清单，视频文件 `docs/demo/demo-v1.mp4` 由九思本机录制后放入）；`README.md` 新增「功能清单（v1 草稿）」并同步第 5 周完成状态；`AGENTS.md` 升 **v1.0**；`docs/ARCHITECTURE.md` 同步第 5 周完成；本次 W5-06 文档提交 |
+| W5-06 第 5 周复盘 + 录制 demo | ✅ 12-31 | 本篇 `docs/weekly/week5.md`（量化数据：5 条指令 5/5、3 个生成脚本编译 0/0、4 轮真实接口试跑、测试 280 → 489）；`docs/demo/README.md`（demo v1 的 3 句旁白脚本 / 分镜时间轴 / 录制步骤 / 检查清单；视频 `docs/demo/demo-v1.mp4` 12-31 九思决定暂时跳过，需要时按清单录制）；`README.md` 新增「功能清单（v1 草稿）」并同步第 5 周完成状态；`AGENTS.md` 升 **v1.0**；`docs/ARCHITECTURE.md` 同步第 5 周完成；本次 W5-06 文档提交 |
 
 - **开工天数：2 / 7**（12-30 提前开工、12-31 收尾；本周计划窗口 2027-01-13 ~ 01-19，属提前开工并提前收尾）。目标 ≥ 5 天未达，原因同前几周：任务拆分细、前 4 周已有测试与文档基础，AI 协作直接产出完整文件，两天内分段把 6 项做完，没有主动分散到每天。
 - **本周提交**：12-30 ~ 12-31 共 **10 次**（截至 `54bc03b`，均已推送 `origin/main`）——W5-01 ~ W5-05 各 2 次（代码 + 文档）：`2a4dd26` → `923c481` → `e03757f` → `23bd308` → `60873b5` → `76d781d` → `e70a9cf` → `b105251` → `5bec679` → `54bc03b`；W5-06 为本次文档提交（1 次，不计入上方口径）。全仓库到 `54bc03b` 共 58 次提交（`git rev-list --count`）。
@@ -73,7 +73,7 @@
 ## 5. 下周调整（最多 3 条，可执行）
 
 - [ ] **第 6 周第一动作：先写 README 的「30 秒看懂」**（W6-03 第一步）——它是什么、给谁用、怎么跑；把第 5 周整理的「功能清单（v1 草稿）」扩成完整 README：截图 / 动图、功能列表、架构图、安装与配置 3 步、使用示例、已知限制、Roadmap；把本周录的 demo v1 接进 README。
-- [ ] **先录 demo v1 再开始 W6 功能**：按 `docs/demo/README.md` 的 3 句脚本与分镜录 60–90 秒（编辑器对话 → 确认框 → 改场景 → Ctrl+Z 还原），剪掉等待片段；录完把 `docs/demo/demo-v1.mp4` 放进仓库并在 README / 本周记录补链接；录制中暴露的交互卡点直接记进状态卡遗留问题。
+- [ ] **先录 demo v1 再开始 W6 功能**：按 `docs/demo/README.md` 的 3 句脚本与分镜录 60–90 秒（编辑器对话 → 确认框 → 改场景 → Ctrl+Z 还原），剪掉等待片段；录完把 `docs/demo/demo-v1.mp4` 放进仓库并在 README / 本周记录补链接；录制中暴露的交互卡点直接记进状态卡遗留问题。（**12-31 实际：九思决定 demo 视频暂时跳过，直接开工 W6-01**）
 - [ ] **沿用本周四条硬习惯**：改任何文案 / 常量 / Prompt / 接口 / 工具 Schema 全量 `Run All`（当前 489 个）；改 `EditorToolDefinitions` 后重新导出 `tools.json`；改 `ReviewPrompt` / 解析器 / 换模型后按 `AGENTS.md` §9 复跑 5 次评测；用 AI 助手前关 Clash 系统代理；push 先直连 HTTP/1.1 重试。
 
 ## 6. 需要 AI / 计划调整的事项
@@ -81,7 +81,7 @@
 - **计划不用改**：第 5 周 6 项全部完成，第 6 周（打磨、文档、开源发布，20h / 6 项）按原计划进行；第 6 周 README 已存在，直接按「W6-01 设置页与状态提示」或先按本周建议录 demo v1 再开工。
 - **第 6 周第一件事（可执行动作）**：读 `周计划/第06周-打磨与开源发布/README.md` 的 W6-03 节，先写 README「30 秒看懂」；功能清单草稿已在仓库 `README.md`「功能清单（v1 草稿）」一节，直接在其上扩写。
 - **需要同步到状态卡的注意**：`AGENTS.md` 已升 **v1.0**——测试总数 489；第 5 周全部完成（W5-01 ~ W5-06）；已知坑新增 4 条（未定义 tag 预校验、EditMode 测试运行器临时场景与 Undo 清理、失败 / 异常回滚 Undo 组 + 失败不留空组、模糊指令护栏与失败计数文案）；`tools.json` 与 `EditorToolDefinitions` 必须同步；`Assets/Editor/Generated/` 与 `review-report*.md` 不入库；`docs/demo/README.md` 为 demo v1 脚本；`docs/demo/demo-v1.mp4` 为九思本机录制产物（录好后放入）。
-- **遗留问题**：无代码遗留；待九思完成：① Excel「任务清单」W3-01 ~ W3-06、W4-01 ~ W4-06、W5-01 ~ W5-06 改「已完成」（不填工时），填「进度复盘」第 8 行；② 按 `docs/demo/README.md` 录 demo v1（60–90 秒）并放入 `docs/demo/demo-v1.mp4`；③ 环境提醒（Clash 系统代理、push 直连重试）。
+- **遗留问题**：无代码遗留；待九思完成：① Excel「任务清单」W3-01 ~ W3-06、W4-01 ~ W4-06、W5-01 ~ W5-06 改「已完成」（不填工时），填「进度复盘」第 8 行；② 按 `docs/demo/README.md` 录 demo v1（60–90 秒）并放入 `docs/demo/demo-v1.mp4`（**12-31 决定暂时跳过，不阻塞第 6 周**）；③ 环境提醒（Clash 系统代理、push 直连重试）。
 
 ## 7. 验收对照
 
@@ -95,7 +95,7 @@
 W5-06 验收：
 - [x] `docs/weekly/week5.md` 完成并有量化数据——本篇（5/5 指令、3/3 生成需求编译 0/0、4 轮真实接口试跑、测试 280 → 489）
 - [x] 第一个 60–90 秒 demo 脚本与录制清单——`docs/demo/README.md`（3 句旁白 + 分镜时间轴 + 录制步骤 + 检查清单）
-- [ ] demo v1 视频文件已放入 `docs/demo/demo-v1.mp4` 并在 README 链接——待九思本机录制（AI 无法代录）
+- [ ] ~~demo v1 视频文件已放入 `docs/demo/demo-v1.mp4` 并在 README 链接~~ —— **12-31 九思决定暂时跳过**（不阻塞第 6 周；脚本 / 分镜 / 录制清单见 `docs/demo/README.md`，需要时按清单补录）
 - [x] README 功能清单草稿——仓库 `README.md`「功能清单（v1 草稿）」一节（六组功能 + 已知限制 + Roadmap 草稿）
 - [x] 文档同步——`docs/ARCHITECTURE.md`（头部 / §2 / §3 / §4 / §5 / §7.7 / §7.8 / §8.3 / §10.1）、`README.md` 学习进度第 5 周完成、`AGENTS.md` v1.0 已更新
-- [ ] Excel 已同步——「任务清单」W3-01 ~ W3-06、W4-01 ~ W4-06、W5-01 ~ W5-06 改为「已完成」（不填工时）、「进度复盘」第 8 行待九思填写（AI 不直接改 Excel 状态）
+- [x] Excel「任务清单」已同步（12-31 核对：W3-01 ~ W5-06 均已「已完成」，不填工时）；「进度复盘」第 6 / 7 / 8 行的最大收获 / 主要卡点 / 下周调整待九思填写
