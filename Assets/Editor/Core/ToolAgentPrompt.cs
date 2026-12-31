@@ -20,13 +20,15 @@ namespace UnityAiAssistant.Editor.Core
         /// <summary>
         /// W5-04 工具执行 System Prompt（真实接口试跑验证过：模型会在任务未完成时继续请求工具，
         /// 全部完成后用中文总结；不会像 W5-03 的「只选一个」那样在第二轮就停下来解释）。
+        /// W5-05 末尾补一句模糊 / 错误指令护栏：无法确定对象或工具做不了时不要猜、不要调工具，直接请用户补充。
         /// </summary>
         public const string SystemPrompt =
             "你是 Unity 编辑器操作助手。根据用户的中文指令，使用提供的工具完成操作。" +
             "任务包含多个操作时，先调用工具完成一步，看到工具结果后再决定下一步；" +
             "如果任务还没全部完成，继续调用工具（一次可以返回一个或多个工具调用）；" +
             "全部完成后，用简洁的中文总结完成了哪些操作、影响了哪些对象。只调用提供的工具，不要编造工具名或参数；" +
-            "工具返回失败时如实说明原因，不要编造成功。";
+            "工具返回失败时如实说明原因，不要编造成功。" +
+            "如果指令模糊、缺少要操作的对象名或无法用提供的工具完成，不要猜测、不要调用工具，直接用中文请用户补充明确信息。";
 
         /// <summary>达到工具调用轮次上限后的总结轮：追加到 System Prompt 末尾，要求模型只总结、不再调用工具。</summary>
         public const string SummaryInstruction =
@@ -120,16 +122,44 @@ namespace UnityAiAssistant.Editor.Core
             return $"[AI 操作] 已达到工具调用轮次上限（{MaxToolRounds} 轮），不再执行新的工具调用，改为强制总结。";
         }
 
-        /// <summary>全部完成后的窗口状态行。</summary>
-        public static string FormatCompletedStatus(int modelRounds, int executedCount)
+        /// <summary>
+        /// 全部完成后的窗口状态行。W5-05：传入 <paramref name="failedCount"/>（本次执行中失败的调用数）时，
+        /// 明确写出成功 / 失败个数并说明「失败调用未修改场景」，避免错误指令也显示成「执行 1 个工具调用（可 Ctrl+Z 撤销）」误导用户。
+        /// </summary>
+        public static string FormatCompletedStatus(int modelRounds, int executedCount, int failedCount = 0)
         {
-            return $"AI 操作完成：共 {modelRounds} 轮模型请求，执行 {executedCount} 个工具调用（可 Ctrl+Z 撤销）。";
+            string baseText = $"AI 操作完成：共 {modelRounds} 轮模型请求，执行 {executedCount} 个工具调用";
+            if (failedCount > 0)
+            {
+                int successCount = executedCount - failedCount;
+                if (successCount < 0)
+                {
+                    successCount = 0;
+                }
+
+                return baseText +
+                       $"（成功 {successCount} 个，失败 {failedCount} 个，失败调用未修改场景；成功的改动可 Ctrl+Z 撤销）。";
+            }
+
+            return baseText + "（可 Ctrl+Z 撤销）。";
         }
 
-        /// <summary>全部完成后的 Console 日志。</summary>
-        public static string FormatCompletedLog(int modelRounds, int executedCount)
+        /// <summary>全部完成后的 Console 日志（W5-05：有失败调用时在末尾标出成功 / 失败个数）。</summary>
+        public static string FormatCompletedLog(int modelRounds, int executedCount, int failedCount = 0)
         {
-            return $"[AI 操作] 完成：共 {modelRounds} 轮模型请求，执行 {executedCount} 个工具调用。";
+            string baseText = $"[AI 操作] 完成：共 {modelRounds} 轮模型请求，执行 {executedCount} 个工具调用";
+            if (failedCount > 0)
+            {
+                int successCount = executedCount - failedCount;
+                if (successCount < 0)
+                {
+                    successCount = 0;
+                }
+
+                return baseText + $"（成功 {successCount} 个，失败 {failedCount} 个）。";
+            }
+
+            return baseText + "。";
         }
 
         /// <summary>第一轮模型就没有返回 tool call 时的窗口状态行。</summary>

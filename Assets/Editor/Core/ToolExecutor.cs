@@ -24,7 +24,9 @@ namespace UnityAiAssistant.Editor.Core
     ///    加组件用 Undo.AddComponent），执行后可用 Ctrl+Z 逐步撤销，并把场景标记为已修改；
     /// 3. 找不到对象 / 组件 / 预制体 / 标签 / 属性值非法时**只报错、不做任何修改**（不硬改、不猜名字）；
     /// 4. rename_objects 跳过已经带该前缀的物体，避免重复执行变成 Prop_Prop_Cube；
-    /// 5. 参数校验由 <see cref="ToolInvocation"/> 完成，解析失败直接返回失败结果，不进入执行分支。
+    /// 5. 参数校验由 <see cref="ToolInvocation"/> 完成，解析失败直接返回失败结果，不进入执行分支；
+    /// 6. W5-05：失败或执行中异常时回滚本次 Undo 组（<see cref="Undo.RevertAllDownToGroup"/>）——
+    ///    异常前已做的部分修改不残留，撤销栈里也不会留下按了没反应的「AI 操作：…」空记录。
     ///
     /// 纯逻辑（参数解析、结果文案、对话消息）拆在 <see cref="ToolArguments"/> / <see cref="ToolInvocation"/> /
     /// <see cref="ToolExecutionResult"/> / <see cref="ToolConversation"/> 里，可离线单测；本类只做 Unity API 调用，
@@ -58,26 +60,49 @@ namespace UnityAiAssistant.Editor.Core
                 Undo.IncrementCurrentGroup();
                 int undoGroup = Undo.GetCurrentGroup();
                 Undo.SetCurrentGroupName(UndoPrefix + invocation.ToolName);
+
+                ToolExecutionResult result;
                 try
                 {
                     switch (invocation.Kind)
                     {
                         case ToolKind.CreateObject:
-                            return ExecuteCreateObject(invocation);
+                            result = ExecuteCreateObject(invocation);
+                            break;
                         case ToolKind.RenameObjects:
-                            return ExecuteRenameObjects(invocation);
+                            result = ExecuteRenameObjects(invocation);
+                            break;
                         case ToolKind.SetProperty:
-                            return ExecuteSetProperty(invocation);
+                            result = ExecuteSetProperty(invocation);
+                            break;
                         case ToolKind.AddComponent:
-                            return ExecuteAddComponent(invocation);
+                            result = ExecuteAddComponent(invocation);
+                            break;
                         default:
-                            return ToolExecutionResult.Fail(invocation.CallId, invocation.ToolName, "不支持的工具类型（未做任何修改）。");
+                            result = ToolExecutionResult.Fail(invocation.CallId, invocation.ToolName, "不支持的工具类型（未做任何修改）。");
+                            break;
                     }
                 }
-                finally
+                catch (Exception ex)
+                {
+                    Debug.LogWarning($"[AI 操作] 工具 {invocation.ToolName} 执行异常：{ex.GetType().Name}: {ex.Message}");
+                    RollbackUndoGroup(undoGroup);
+                    return ToolExecutionResult.Fail(
+                        invocation.CallId,
+                        invocation.ToolName,
+                        $"执行时发生异常：{ex.Message}（已回滚本次改动，场景未修改）");
+                }
+
+                if (result != null && result.Success)
                 {
                     Undo.CollapseUndoOperations(undoGroup);
+                    return result;
                 }
+
+                // W5-05 护栏：失败时回滚本次 Undo 组——若失败前已做了部分修改（如批量改名中途异常）会被恢复，
+                // 若完全没改（找不到对象 / 参数非法）也顺手清掉空 Undo 组，避免撤销栈留下无效记录。
+                RollbackUndoGroup(undoGroup);
+                return result ?? ToolExecutionResult.Fail(invocation.CallId, invocation.ToolName, "执行失败（未做任何修改）。");
             }
             catch (Exception ex)
             {
@@ -85,7 +110,23 @@ namespace UnityAiAssistant.Editor.Core
                 return ToolExecutionResult.Fail(
                     invocation.CallId,
                     invocation.ToolName,
-                    $"执行时发生异常：{ex.Message}（场景可能未完整修改，请检查或用 Ctrl+Z 撤销）");
+                    $"执行时发生异常：{ex.Message}（场景可能未修改，请检查或用 Ctrl+Z 撤销）");
+            }
+        }
+
+        /// <summary>
+        /// W5-05：回滚本次工具调用所在的 Undo 组并清掉空组（组内还没有记录任何操作时也安全）。
+        /// 回滚本身出错只打 Warning，不把异常抛给窗口——此时已无更好的自动恢复手段，提示用户手动 Ctrl+Z 检查。
+        /// </summary>
+        private static void RollbackUndoGroup(int undoGroup)
+        {
+            try
+            {
+                Undo.RevertAllDownToGroup(undoGroup);
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning($"[AI 操作] 回滚本次 Undo 组失败（可手动 Ctrl+Z 检查场景）：{ex.GetType().Name}: {ex.Message}");
             }
         }
 
@@ -269,6 +310,13 @@ namespace UnityAiAssistant.Editor.Core
                     if (tag.Length == 0)
                     {
                         return FailSetProperty(invocation, "参数 value（tag）不能为空。");
+                    }
+
+                    // W5-05：先查 Tag Manager 里是否真的定义了该标签——Unity 2022 给物体赋未定义标签时不抛异常，
+                    // 只在 Console 打「Tag: xxx is not defined.」错误日志并静默不生效，不能只靠 catch 判断。
+                    if (!IsTagDefined(tag))
+                    {
+                        return FailSetProperty(invocation, $"标签「{tag}」未在 Tag Manager 中定义。");
                     }
 
                     try
@@ -472,6 +520,21 @@ namespace UnityAiAssistant.Editor.Core
             {
                 EditorSceneManager.MarkSceneDirty(scene);
             }
+        }
+
+        /// <summary>标签是否已在 Tag Manager 中定义（含 Unity 内置标签，如 Untagged / MainCamera / Player）。</summary>
+        private static bool IsTagDefined(string tag)
+        {
+            string[] tags = UnityEditorInternal.InternalEditorUtility.tags;
+            for (int i = 0; i < tags.Length; i++)
+            {
+                if (string.Equals(tags[i], tag, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private static bool TryParsePrimitive(string prefabName, out PrimitiveType primitive)

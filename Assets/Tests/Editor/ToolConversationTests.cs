@@ -178,6 +178,35 @@ namespace UnityAiAssistant.Editor.Tests
         }
 
         [Test]
+        public void SystemPrompt_GuardsAmbiguousInstructions()
+        {
+            // W5-05：模糊 / 错误指令护栏——没有明确对象或工具做不了时不要猜、不要调工具，直接请用户补充。
+            StringAssert.Contains("如果指令模糊", ToolAgentPrompt.SystemPrompt);
+            StringAssert.Contains("不要猜测", ToolAgentPrompt.SystemPrompt);
+            StringAssert.Contains("不要调用工具", ToolAgentPrompt.SystemPrompt);
+            StringAssert.Contains("请用户补充明确信息", ToolAgentPrompt.SystemPrompt);
+        }
+
+        [Test]
+        public void CompletedStatus_WithFailures_ReportsSuccessAndFailedCounts()
+        {
+            // 没有失败调用时保持 W5-04 的原文案。
+            Assert.AreEqual(
+                "AI 操作完成：共 2 轮模型请求，执行 1 个工具调用（可 Ctrl+Z 撤销）。",
+                ToolAgentPrompt.FormatCompletedStatus(2, 1));
+            Assert.AreEqual("[AI 操作] 完成：共 3 轮模型请求，执行 2 个工具调用。", ToolAgentPrompt.FormatCompletedLog(3, 2));
+
+            // W5-05：有失败调用时明确写成功 / 失败个数与「失败调用未修改场景」。
+            string status = ToolAgentPrompt.FormatCompletedStatus(2, 1, 1);
+            StringAssert.Contains("成功 0 个", status);
+            StringAssert.Contains("失败 1 个", status);
+            StringAssert.Contains("失败调用未修改场景", status);
+            StringAssert.Contains("成功的改动可 Ctrl+Z 撤销", status);
+            StringAssert.Contains("成功 2 个，失败 1 个", ToolAgentPrompt.FormatCompletedStatus(4, 3, 1));
+            StringAssert.Contains("成功 1 个，失败 2 个", ToolAgentPrompt.FormatCompletedLog(3, 3, 2));
+        }
+
+        [Test]
         public void FormatConfirmMessage_ListsCallsAndUndoHint()
         {
             List<ToolCall> calls = new List<ToolCall>

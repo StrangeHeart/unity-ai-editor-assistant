@@ -1718,6 +1718,7 @@ namespace UnityAiAssistant.Editor.UI
             string toolsJson = EditorToolDefinitions.BuildToolsJson();
             ToolConversation conversation = new ToolConversation(ToolAgentPrompt.SystemPrompt, instruction);
             int executedCount = 0;
+            int failedCount = 0;
             int round = 0;
             bool finished = false;
 
@@ -1788,8 +1789,8 @@ namespace UnityAiAssistant.Editor.UI
                         else
                         {
                             AppendOutput($"[AI 总结] {(content.Length > 0 ? content : "（模型没有返回总结文字）")}\n");
-                            _lastToolCallStatus = ToolAgentPrompt.FormatCompletedStatus(round, executedCount);
-                            Debug.Log(ToolAgentPrompt.FormatCompletedLog(round, executedCount));
+                            _lastToolCallStatus = ToolAgentPrompt.FormatCompletedStatus(round, executedCount, failedCount);
+                            Debug.Log(ToolAgentPrompt.FormatCompletedLog(round, executedCount, failedCount));
                         }
 
                         AppendOutput(
@@ -1832,6 +1833,11 @@ namespace UnityAiAssistant.Editor.UI
                     {
                         ToolCall call = calls[i];
                         ToolExecutionResult exec = ToolExecutor.Execute(call);
+                        if (!exec.Success)
+                        {
+                            failedCount++;
+                        }
+
                         _lastToolResults.Add(exec);
                         conversation.AddToolResult(ToolConversation.EffectiveCallId(call, i), exec.ToToolMessageContent());
                         executedCount++;
@@ -1872,8 +1878,8 @@ namespace UnityAiAssistant.Editor.UI
                         AppendOutput($"[AI 总结] {(content.Length > 0 ? content : "（模型没有返回总结文字）")}\n");
                         AppendOutput(
                             $"（tokens: prompt={summary.PromptTokens}, completion={summary.CompletionTokens}, total={summary.TotalTokens}, finish_reason={summary.FinishReason}）\n\n");
-                        _lastToolCallStatus = ToolAgentPrompt.FormatCompletedStatus(round, executedCount);
-                        Debug.Log(ToolAgentPrompt.FormatCompletedLog(round, executedCount));
+                        _lastToolCallStatus = ToolAgentPrompt.FormatCompletedStatus(round, executedCount, failedCount);
+                        Debug.Log(ToolAgentPrompt.FormatCompletedLog(round, executedCount, failedCount));
                     }
                     else if (summary.Kind == LLMResult.ErrorKind.Cancelled)
                     {
