@@ -1,7 +1,7 @@
-# AGENTS.md — 项目约定 v1.1
+# AGENTS.md — 项目约定 v1.2
 
 > 任何 AI（Cursor / Copilot / 其他助手）在本仓库写代码前**先读本文件**。人也要照它 review。
-> 上次更新：2026-12-31（v1.1：第 6 周 W6-01 完成——设置页请求参数（温度 / 最大 token / 超时，EditorPrefs，改完无需重启即生效）+ 窗口顶部状态条与参数摘要 + 请求日志首行参数摘要；测试 489 → 519）。
+> 上次更新：2027-01-01（v1.2：第 6 周 W6-02 完成——请求用量统计（模型 / 输入输出 token / 耗时，优先服务端 usage，缺失按字符粗估）、费用估算（DeepSeek 公开价目，仅供参考）、窗口底部「请求用量与费用估算」、请求日志 `Logs/ai-assistant-requests.jsonl`（不含 Key）；测试 519 → 556）。
 
 ## 1. 项目是什么
 
@@ -18,7 +18,7 @@
 | 程序集 | 仅 Editor 侧（`Assets/Editor/` → `Assembly-CSharp-Editor`）；**不涉及热更**（无 HybridCLR / YooAsset），不引入第三方 DLL，除非先讨论并说明理由 |
 | 命名空间 | 根 `UnityAiAssistant`，按层：`UnityAiAssistant.Editor.Core` / `.Tools` / `.UI` |
 | AI 编码工具 | Cursor；LLM 走 **OpenAI 兼容接口**（默认 DeepSeek，`baseUrl` / `model` 可配置） |
-| 测试 | Unity Test Framework 1.1.33：EditMode 测试放 `Assets/Tests/Editor/`（编入 `Assembly-CSharp-Editor`，无需 asmdef；当前 **519 个**）；**改完代码 / 提示文案 / 接口 / 常量 / 错误信息后全量 Run All** |
+| 测试 | Unity Test Framework 1.1.33：EditMode 测试放 `Assets/Tests/Editor/`（编入 `Assembly-CSharp-Editor`，无需 asmdef；当前 **556 个**）；**改完代码 / 提示文案 / 接口 / 常量 / 错误信息后全量 Run All** |
 
 ## 3. 目录结构
 
@@ -111,6 +111,11 @@ README.md
 - **`LLMClient` 的 `temperature` 与 `max_tokens`（W6-01）**：构造尾参 `double? temperature = null, int defaultMaxTokens = DefaultMaxTokens`，只读属性为 `Temperature` 与 **`DefaultRequestMaxTokens`**（**不要叫 `DefaultMaxTokens`**，会与常量重名导致编译错误）；`SendChatStreamAsync` / `SendChatWithMessagesAsync` 的 `maxTokens` 默认 0 表示「用客户端默认值」，< 0 抛异常；`temperature` 通过 `BuildRequestBody` / `BuildMessagesRequestBody` 的可选参数字符串拼接（**不进 `ChatRequestBody` DTO**，否则会多出 `"temperature":0`），位置在 `max_tokens` 之后、`tools` 之前，**null 时旧请求体必须逐字节不变**（测试锁定），数字用 `FormatTemperature`（不变文化，`0.7` / `1`），不要直接插值 `double`。
 - **请求日志首行必须有生效参数（W6-01）**：`FormatRequestParamsLog` 输出 `temperature=0.5，max_tokens=2048，超时=60s`（未设置温度 → `temperature=未设置`），放在三条 `[LLMClient] POST` 日志**第一行**；请求体 JSON 很长（System Prompt 在前），`max_tokens` / `temperature` 在末尾，Console 列表不展开看不到——验收「有没有带参数」看第一行。另：生成脚本的 `max_tokens = max(设置值, ScriptGenerationPrompt.MaxTokens 4096)`，日志显示 4096 与设置值不同属预期。
 - **窗口状态条与参数摘要（W6-01）**：`HeaderStatusKind { Ready, Busy, Error }`，文案 `就绪` / `请求中…（操作）` / `出错：原因`；每条请求链路三件套 = 开始 `SetHeaderStatus(Busy, 操作名)` → 结果 `ApplyResultHeaderStatus`（成功 / Cancelled → Ready，失败 → Error）→ `finally ResetBusyHeaderStatus()`；`_headerConfigSummary` 只在 `OnEnable` / `OnFocus` 刷新（**不要在 `OnGUI` 每帧读配置 / 文件**），从设置页切回窗口时 `OnFocus` 触发更新；改状态条文案 / 类型映射同步 `AIAssistantWindowTests.FormatHeaderStatus_*`。
+- **请求用量与费用估算（W6-02）**：每次请求（五条链路：对话 / 审查 / 生成脚本 / 工具选择 / AI 操作每轮 + 强制总结轮）拿到 `result` 后、更新状态条前调用窗口 `RecordRequestUsage(场景, config.Model, result, 请求文本, result.Content)`——`RequestUsageRecord.Create` 生成记录（成功优先服务端 `usage`；成功但 prompt / completion 都为 0 时按 `ContextPacker.EstimateTokens` 2 字符 / token 粗估并置 `TokensEstimated`；失败 / 取消 token 与费用记 0，留 `ErrorKind` 与耗时），**不要**把 Key / 请求头传进记录或日志。
+- **耗时只在公开 `Send*` 统计（W6-02）**：`LLMResult.DurationMilliseconds` 由 `LLMClient.SendChatAsync` / `SendChatWithMessagesAsync` / `SendChatStreamAsync` 外层用 `Stopwatch` 测整次调用（含重试与退避），经 `WithDuration` 写入；流式重试循环已抽成 `SendChatStreamWithRetryAsync`，不要在重试循环里测耗时；`WithAttempts` 必须保留 `DurationMilliseconds`（测试锁定）。
+- **费用估算不是账单（W6-02）**：`RequestCostEstimator` 单价写死常量（`deepseek-chat` 输入 2 / 输出 8 元每百万 token、`deepseek-reasoner` 4 / 16，未知模型默认 2 / 8）；模型名用包含匹配（兼容代理加前后缀），未命中标「默认单价」；数字一律不变文化格式（金额 `¥` 4 位小数，耗时 `1.23s` / `1 分 5.00 秒`）；改价同步 `RequestUsageLogTests` 与 `docs/practice/W6-02-usage-cost-notes.md`。
+- **请求日志在 `Logs/` 且不含密钥（W6-02）**：`RequestUsageWriter.TryAppend` 追加写 `{项目根}/Logs/ai-assistant-requests.jsonl`（UTF-8 无 BOM、目录不存在自动建；`Logs/` 已被 `.gitignore` 忽略，不入库），字段固定 `time / scenario / model / promptTokens / completionTokens / totalTokens / tokensEstimated / durationMs / attempts / success / errorKind / costCny`，**不得加入 Key / Authorization / 请求头字段**（`RequestUsageLogTests` / `RequestUsageWriterTests` 有断言锁定）；写失败只返回中文原因 + 窗口 Warning，不能抛异常影响请求；`Logs/` 下产物不要在 `git status` 里误提交。
+- **窗口底部摘要固定可见（W6-02）**：`DrawUsageFooter()` 放在 `OnGUI` 外层 `ScrollView` 的 `EndScrollView()` 之后（不要塞进滚动区，否则被上方内容挤走）；只显示最近一次请求，历史看 jsonl；改摘要 / Console / JSON 文案同步 `RequestUsageLogTests`。
 
 ---
 
@@ -127,4 +132,4 @@ README.md
 - **局限**：单文件 26 行、单模型、默认温度、5 次；只代表「显式性能 / 空引用 / 命名」类问题的小文件基线，不能推断大文件或其他模型；严重度在边界会波动，UI 依赖 `GetSortedIssues()` 程序排序；评测数据由离线脚本调用与窗口相同的 Prompt / 解析器 / 请求体得到（窗口手工复现步骤见记录 §8）。
 
 ---
-_变更记录：v0.0 项目初始化草稿（2026-12-15）→ v0.1 补全环境、命名、目录边界、红线与验收（2026-12-17）→ v0.2 更新 Key 存储与三级优先级、网络红线（http/https、禁止重定向、失败转 LLMResult、Abort 主线程）、测试全量要求、新增「已知坑」（2026-12-22，W2-06）→ v0.2 补充 `docs/ARCHITECTURE.md` 目录与验收同步项（2026-12-22）。→ v0.3 补充 SSE 流式红线（按字节缓冲整行 UTF-8 解码、空闲超时、仅未输出前重试、取消保留内容、回调加锁）、已知坑新增 SSE 跨块、流式重试、token 粗估 / 上下文截断、嵌套 ScrollView 样式警告、改文案同步测试、导入期改文件→ v0.4 新增 §9 评测基线（W4-04）、已知坑新增答案注释、模型输出需程序归一排序、`richText = false`、报告落盘与表格转义、评测期 500 重试、外部编辑器跳行（2026-12-29，W4-06）→ v0.5 测试数 280 → 339，已知坑新增生成脚本 `max_tokens` 截断与 `finish_reason`、代码预览逐行绘制、生成目录不入库（2026-12-30，W5-01）→ v0.6 测试数 339 → 361，已知坑新增生成脚本落盘护栏与确认框、窗口外层滚动 / 说明折叠 / 输出区固定高度与底部提示（2026-12-30，W5-02）→ v0.7 测试数 361 → 411，已知坑新增 `tools` 字段拼接与响应 DTO 分离、`tools.json` 与代码同步、W5-03 只选择不执行（2026-12-30，W5-03）→ v0.8 测试数 411 → 469，已知坑新增 `ToolExecutor` 唯一改场景入口 + 每调用一个 Undo 组、多轮工具循环与确认框、`affected` 与 `tool_call_id` 配对（2026-12-30，W5-04）→ v0.9 测试数 469 → 489，已知坑新增失败 / 异常回滚 Undo 组、未定义 tag 预校验、EditMode 测试运行器临时场景与 Undo 清理、模糊指令护栏与失败计数文案（2026-12-31，W5-05）→ v1.0 第 5 周 W5-01 ~ W5-06 全部完成（测试 280 → 489，含 W5-06 周复盘 `docs/weekly/week5.md` / demo v1 脚本 `docs/demo/README.md` / README 功能清单草稿 / `AGENTS.md` v1.0；第 6 周起进入作品化阶段）（2026-12-31，W5-06）→ v1.1 测试数 489 → 519，新增已知坑：请求参数存 EditorPrefs + `CreateClient`、`DefaultRequestMaxTokens` 命名与请求体 `temperature` 拼接、请求日志首行参数摘要（`FormatRequestParamsLog`）、窗口状态条与参数摘要刷新时机（2026-12-31，W6-01）。_
+_变更记录：v0.0 项目初始化草稿（2026-12-15）→ v0.1 补全环境、命名、目录边界、红线与验收（2026-12-17）→ v0.2 更新 Key 存储与三级优先级、网络红线（http/https、禁止重定向、失败转 LLMResult、Abort 主线程）、测试全量要求、新增「已知坑」（2026-12-22，W2-06）→ v0.2 补充 `docs/ARCHITECTURE.md` 目录与验收同步项（2026-12-22）。→ v0.3 补充 SSE 流式红线（按字节缓冲整行 UTF-8 解码、空闲超时、仅未输出前重试、取消保留内容、回调加锁）、已知坑新增 SSE 跨块、流式重试、token 粗估 / 上下文截断、嵌套 ScrollView 样式警告、改文案同步测试、导入期改文件→ v0.4 新增 §9 评测基线（W4-04）、已知坑新增答案注释、模型输出需程序归一排序、`richText = false`、报告落盘与表格转义、评测期 500 重试、外部编辑器跳行（2026-12-29，W4-06）→ v0.5 测试数 280 → 339，已知坑新增生成脚本 `max_tokens` 截断与 `finish_reason`、代码预览逐行绘制、生成目录不入库（2026-12-30，W5-01）→ v0.6 测试数 339 → 361，已知坑新增生成脚本落盘护栏与确认框、窗口外层滚动 / 说明折叠 / 输出区固定高度与底部提示（2026-12-30，W5-02）→ v0.7 测试数 361 → 411，已知坑新增 `tools` 字段拼接与响应 DTO 分离、`tools.json` 与代码同步、W5-03 只选择不执行（2026-12-30，W5-03）→ v0.8 测试数 411 → 469，已知坑新增 `ToolExecutor` 唯一改场景入口 + 每调用一个 Undo 组、多轮工具循环与确认框、`affected` 与 `tool_call_id` 配对（2026-12-30，W5-04）→ v0.9 测试数 469 → 489，已知坑新增失败 / 异常回滚 Undo 组、未定义 tag 预校验、EditMode 测试运行器临时场景与 Undo 清理、模糊指令护栏与失败计数文案（2026-12-31，W5-05）→ v1.0 第 5 周 W5-01 ~ W5-06 全部完成（测试 280 → 489，含 W5-06 周复盘 `docs/weekly/week5.md` / demo v1 脚本 `docs/demo/README.md` / README 功能清单草稿 / `AGENTS.md` v1.0；第 6 周起进入作品化阶段）（2026-12-31，W5-06）→ v1.1 测试数 489 → 519，新增已知坑：请求参数存 EditorPrefs + `CreateClient`、`DefaultRequestMaxTokens` 命名与请求体 `temperature` 拼接、请求日志首行参数摘要（`FormatRequestParamsLog`）、窗口状态条与参数摘要刷新时机（2026-12-31，W6-01）→ v1.2 测试数 519 → 556，新增已知坑：请求用量记录（usage 优先 / 字符粗估 / 失败记 0）、耗时只在公开 `Send*` 统计（`WithDuration` / `SendChatStreamWithRetryAsync`）、费用估算单价表（非账单）、请求日志 `Logs/ai-assistant-requests.jsonl` 不含 Key、窗口底部用量区固定可见（2027-01-01，W6-02）。_

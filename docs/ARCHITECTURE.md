@@ -1,7 +1,7 @@
 # 项目说明与架构（从建项到当前）
 
 > 仓库：`unity-ai-editor-assistant`  
-> 最后更新：2026-12-31 ｜ 对应代码状态：`e7b9730`（文档最新 `1b2d2bd`，另有本次 W6-01 文档提交）｜ 阶段：第 6 周进行中（W6-01 完成，共 519 个测试；第 1 ~ 5 周全部完成）  
+> 最后更新：2027-01-01 ｜ 对应代码状态：`b4a3b0f`（文档最新 `849ee06`，另有本次 W6-02 文档提交）｜ 阶段：第 6 周进行中（W6-01、W6-02 完成，共 556 个测试；第 1 ~ 5 周全部完成）  
 > 维护约定：本文档只写**已经发生的事实**；每次任务收尾按 [§9 维护清单](#9-如何扩展本文档维护约定) 补充。新增/修改脚本、调用链、配置项、错误类型后必须同步本文件。
 
 ## 目录
@@ -13,7 +13,7 @@
 | [3. 目录结构](#3-目录结构) | 每个目录 / 文件的用途 | 找文件 |
 | [4. 改动时间线](#4-改动时间线从建项开始) | 建项至今每次提交改了什么 | 回顾 / 交接 |
 | [5. 架构与模块职责](#5-架构与模块职责) | 分层、依赖、模块关系 | 改代码前 |
-| [6. 代码调用流程](#6-代码调用流程) | 发送、配置、重试、取消、停止按钮、System Prompt、上下文打包、审查输入准备、审查请求与结果解析、审查结果列表与定位、审查报告导出、自然语言生成脚本与截断检测、生成脚本保存与目录护栏、工具 Schema 与 tool_calls 选择、本地工具执行与多轮回调、端到端失败护栏、设置页 | 调试 / 面试讲流程 |
+| [6. 代码调用流程](#6-代码调用流程) | 发送、配置、重试、取消、停止按钮、System Prompt、上下文打包、审查输入准备、审查请求与结果解析、审查结果列表与定位、审查报告导出、自然语言生成脚本与截断检测、生成脚本保存与目录护栏、工具 Schema 与 tool_calls 选择、本地工具执行与多轮回调、端到端失败护栏、设置页、请求用量与费用估算 | 调试 / 面试讲流程 |
 | [7. 脚本说明](#7-脚本说明) | 每个脚本的职责、成员、调用关系 | 改某个脚本前 |
 | [8. 配置、外部接口与日志](#8-配置外部接口与日志) | 配置文件、请求体、Console 日志 | 排查请求问题 |
 | [9. 如何扩展本文档](#9-如何扩展本文档维护约定) | 补充模板与检查清单 | 每次任务收尾 |
@@ -40,7 +40,7 @@
 
 **是什么**：在 Unity Editor 中接入大模型（LLM）的编辑器工具。已实现「在编辑器窗口里向 DeepSeek（OpenAI 兼容接口）流式提问并显示回复」「代码审查（选中脚本 → 结构化问题列表 → 点击定位 → 导出报告）」「自然语言生成 Editor 脚本（W5-01 生成 → 校验 → 显示 → 复制；W5-02 保存确认 → 目录护栏 → 写入 `Assets/Editor/Generated/` → 刷新编译）」三个闭环，以及 Tool Calling 全链路（W5-03 工具 Schema 与 `tool_calls` 解析；W5-04 确认后由本地执行器改场景 → 结果回传模型 → 多轮直到总结；W5-05 端到端 5 条指令试跑与失败护栏：模糊指令不猜不调工具、失败调用回滚 Undo 组、状态行标出成功 / 失败个数）。
 
-**当前能力（截至 2026-12-31，第 6 周进行中：W6-01 完成，功能到 W5-05 + W6-01；第 5 周 W5-06 完成周复盘 / demo v1 脚本 / README 功能清单草稿）**：
+**当前能力（截至 2027-01-01，第 6 周进行中：W6-01、W6-02 完成，功能到 W5-05 + W6-01 + W6-02；第 5 周 W5-06 完成周复盘 / demo v1 脚本 / README 功能清单草稿）**：
 
 - 菜单 `Window/AI 助手` 打开聊天窗口：输入问题 → **流式**请求（SSE，`stream:true`）→ 回复逐块追加显示 → 结束显示 token 用量；非流式 `SendChatAsync` 仍保留可用。
 - **System Prompt 与固定输出结构**（W3-03）：请求默认带 `SystemPrompt.Default`（角色「Unity 资深工具工程师」+ 回答范围 + 硬约束 + 固定三节「`## 结论` → `## 代码`（` ```csharp ` 代码块）→ `## 注意事项`」）；窗口开关可关闭做对比（默认开启并持久化）；成功后 Console 打印结构检查结果。
@@ -57,11 +57,12 @@
 - **本地工具执行器与多轮回调**（W5-04）：窗口「工具调用」区新增「执行 AI 操作」——模型返回 `tool_calls` 后先弹确认框（`确认执行 AI 操作`，列出每个工具名与参数 JSON，提示会改场景且可 Ctrl+Z 撤销），点「执行」后由 `ToolExecutor` 调用 Unity Editor API 真正改场景（4 个工具；每次调用合并为一个 Undo 组，Ctrl+Z 一次撤销；找不到物体 / 组件 / 预制体 / 标签或参数非法只报错不改场景），执行结果以 `{"ok","tool","message","affected"}` 作为 `role:"tool"` 消息经 `ToolConversation` 回传，模型继续请求工具或总结；最多 `ToolAgentPrompt.MaxToolRounds = 3` 轮工具调用，到上限后不带 tools 再请求一次强制总结。`LLMClient` 新增 `SendChatWithMessagesAsync(messagesJson, token, toolsJson, maxTokens)`（完整 messages 数组、与 `SendChatAsync` 共用重试循环）。工具区每条调用下方显示 `✓ / ✗` 结果行，输出区显示 `[模型第 N 轮]` / `[执行 #n]` / `[AI 总结]`；取消确认框则场景不变，停止保留已执行改动（可 Ctrl+Z 撤销）。
 - **端到端测试与失败护栏**（W5-05）：用 5 条真实自然语言指令（正常多步、单步创建、加组件、模糊指令「把场景整理一下」、错误指令「把 Wall 的 static 设为 true」）真实接口试跑并记录（5/5）；`ToolAgentPrompt.SystemPrompt` 末尾补模糊 / 错误指令护栏（指令模糊、缺少对象名或工具做不了时不猜、不调用工具，直接请用户补充）；`FormatCompletedStatus` / `FormatCompletedLog` 新增 `failedCount`——有失败调用时状态行写明「成功 X 个，失败 Y 个，失败调用未修改场景；成功的改动可 Ctrl+Z 撤销」，无失败保持原文案；`ToolExecutor.Execute` 失败或异常时用 `Undo.RevertAllDownToGroup(undoGroup)` 回滚本次 Undo 组（异常前已做的部分修改不残留、撤销栈不留空记录）；`set_property` 的 `tag` 先用 `InternalEditorUtility.tags` 校验是否已在 Tag Manager 定义（Unity 2022 赋未定义 tag 不抛异常、只打日志并静默不生效）；新增 `ToolExecutorTests` 18 个，复用 EditMode 测试运行器打开的 untitled 临时场景真实调用执行器，覆盖 4 个工具执行 / 失败不改场景 / `Undo.PerformUndo` 一次撤销整个调用 / 失败不留空 Undo 组。
 - **设置页请求参数与窗口状态条**（W6-01）：设置页新增「请求参数」区——温度（0~2 滑块，默认 1.0）、最大 token（64~8192，默认 1024）、超时（1~300 秒，默认 30），点「应用请求参数」写入 `EditorPrefs`（越界自动钳制并提示），另有「恢复默认请求参数」；窗口每次发请求前经 `LLMRequestSettings.CreateClient(config)` 重新读取参数创建 `LLMClient`，**改完无需重启 / 重编译，下一次请求立即生效**；五条请求链路（发送 / 审查 / 生成脚本 / 工具选择 / AI 操作）全部接入顶部状态条「就绪 / 请求中…（当前操作）/ 出错：原因」与当前参数摘要行（模型 · 温度 · 最大 token · 超时，`OnEnable` / `OnFocus` 刷新）；请求体末尾追加 `"temperature":0.5`（`null` 时不带该字段，旧请求体逐字节不变）；三条请求日志第一行输出生效参数 `temperature=…，max_tokens=…，超时=…s`；生成脚本请求 `max_tokens` 取 `max(设置值, 4096)`。
+- **请求用量、费用估算与请求日志**（W6-02）：每次请求（对话 / 审查 / 生成脚本 / 工具选择 / AI 操作的每一轮与总结轮）结束后记录用量——模型、输入 / 输出 token（**优先用服务端 `usage`**，服务端没返回时按请求 / 回复字符数粗估并标注「按字符粗估」）、耗时（`LLMResult.DurationMilliseconds`，含重试与退避等待）、尝试次数、成功与否与费用估算（`RequestCostEstimator` 按 DeepSeek 公开价目估算：`deepseek-chat` 输入 2 / 输出 8 元每百万 token、`deepseek-reasoner` 4 / 16，未知模型按默认价并标「默认单价」）；窗口底部固定显示「请求用量与费用估算」区（最近一次请求的耗时 / 输入·输出·合计 token / 费用约 ¥x，放在外层滚动之外不随滚动滚走）；Console 同时打印 `[AI 助手] 请求用量：…`；每条记录以 JSON Lines 追加到 `{项目根}/Logs/ai-assistant-requests.jsonl`（`RequestUsageWriter`，UTF-8 无 BOM，`Logs/` 已在 `.gitignore`），**字段只有统计信息，不含 API Key 与请求头**；日志写入失败只打 Warning，不影响请求结果。
 - 失败可读：超时 / 网络 / 401 / 402 / 429 / 5xx / 解析失败 / 未配置 / 取消，分类给出中文提示。
 - 自动重试：对临时性错误按 1s、2s 退避重试，最多重试 2 次（共 3 次尝试）；流式下只在**尚未输出任何内容前**失败才重试。
 - 请求可停止：请求中主按钮变为「停止」，点击后下一帧中止 UnityWebRequest 并保留已输出内容，按钮恢复后可立即再次发送；关闭窗口自动取消。
 - API Key 安全存储：环境变量 / 设置页临时 Key（仅内存）/ 仓库外本地配置三级优先，另有旧位置回退；界面只显示掩码。
-- 519 个 EditMode 测试全绿；不进入 Player 构建（仅 Editor 程序集）。
+- 556 个 EditMode 测试全绿；不进入 Player 构建（仅 Editor 程序集）。
 
 **边界与技术栈**：
 
@@ -75,7 +76,7 @@
 | 测试 | Unity Test Framework 1.1.33，EditMode 测试 |
 | 依赖说明 | `com.boxqkrtm.ide.cursor`（Cursor 集成，生成 `.slnx` + SDK-style `.csproj`）；`.cursorignore` 排除 Unity 生成目录 |
 
-**红线与规范**：见仓库根目录 [`AGENTS.md`](../AGENTS.md)（当前 v1.1）。本文档不重复红线全文，只在涉及脚本时提示注意点。
+**红线与规范**：见仓库根目录 [`AGENTS.md`](../AGENTS.md)（当前 v1.2）。本文档不重复红线全文，只在涉及脚本时提示注意点。
 
 ---
 
@@ -86,10 +87,14 @@ unity-ai-editor-assistant/
 ├─ Assets/
 │  ├─ Editor/                       # 编辑器代码（不进入 Player 构建）
 │  │  ├─ Core/                      # 纯逻辑与配置：不依赖 UI
-│  │  │  ├─ LLMClient.cs            # 请求（普通 / 流式 SSE）、超时、重试、取消、响应解析；W6-01：可选 temperature / defaultMaxTokens、请求日志首行参数摘要
+│  │  │  ├─ LLMClient.cs            # 请求（普通 / 流式 SSE）、超时、重试、取消、响应解析；W6-01：可选 temperature / defaultMaxTokens、请求日志首行参数摘要；W6-02：三个 Send* 记录总耗时（DurationMilliseconds）
 │  │  │  ├─ LLMRequestSettings.cs   # W6-01：请求参数设置（温度 / 最大 token / 超时，EditorPrefs）、钳制、CreateClient、摘要文案
+│  │  │  ├─ RequestUsageRecord.cs    # W6-02：请求用量记录（场景 / 模型 / token / 耗时 / 尝试次数 / 成功 / 错误类别 / 费用）；优先服务端 usage，缺失按字符粗估
+│  │  │  ├─ RequestCostEstimator.cs  # W6-02：费用估算（元）——DeepSeek 公开价目单价表（chat 2 / 8、reasoner 4 / 16，未知模型默认 2 / 8）
+│  │  │  ├─ RequestUsageLog.cs       # W6-02：用量摘要 / Console 日志 / 耗时与费用格式 / JSON 行拼装（纯函数，无密钥字段）
+│  │  │  ├─ RequestUsageWriter.cs    # W6-02：用量日志落盘——追加写 Logs/ai-assistant-requests.jsonl（UTF-8 无 BOM，失败返回中文原因）
 │  │  │  ├─ LLMConfig.cs            # 配置读取/保存/校验/Key 安全/路径
-│  │  │  ├─ LLMResult.cs            # 请求结果与错误分类
+│  │  │  ├─ LLMResult.cs            # 请求结果与错误分类；W6-02：DurationMilliseconds（总耗时）与 WithDuration
 │  │  │  ├─ SystemPrompt.cs         # System Prompt 常量（角色/范围/约束/输出格式）与结构校验
 │  │  │  ├─ ContextPacker.cs        # W3-04：选中脚本读取、预算截断、token 粗估、拼 user message
 │  │  │  ├─ ScriptReviewInput.cs    # W4-01：审查输入准备——选中 .cs 全文、带行号文本、行数 / 字符统计
@@ -116,11 +121,13 @@ unity-ai-editor-assistant/
 │  │  │  ├─ SseParser.cs            # SSE 增量解析（字节缓冲 → Delta / Done 事件，纯逻辑）
 │  │  │  └─ SseDownloadHandler.cs   # DownloadHandlerScript：收字节 → 喂解析器 → 事件入队
 │  │  └─ UI/                        # EditorWindow 面板
-│  │     ├─ AIAssistantWindow.cs           # 聊天窗口 Window/AI 助手（含顶部状态条与参数摘要（W6-01）、审查输入区、审查请求、审查结果列表与定位、报告导出与复制、工具调用区（W5-03 仅测试选择 / W5-04 确认后执行 + 结果回传 / W5-05 失败计数）、脚本生成 / 保存确认与代码预览、代码块渲染与复制）
+│  │     ├─ AIAssistantWindow.cs           # 聊天窗口 Window/AI 助手（含顶部状态条与参数摘要（W6-01）、审查输入区、审查请求、审查结果列表与定位、报告导出与复制、工具调用区（W5-03 仅测试选择 / W5-04 确认后执行 + 结果回传 / W5-05 失败计数）、脚本生成 / 保存确认与代码预览、代码块渲染与复制、底部「请求用量与费用估算」（W6-02））
 │  │     └─ AIAssistantSettingsWindow.cs   # 设置窗口 Window/AI 助手设置（W6-01：请求参数区——温度 / 最大 token / 超时 / 应用 / 恢复默认）
-│  ├─ Tests/Editor/                 # EditMode 测试（519 个）
-│  │  ├─ LLMClientTests.cs          # 40 个：请求体（含 stream:true / System Prompt / tools / 多轮 messages / W6-01 temperature）/ 响应解析（含 tool_calls）/ 错误体提取 / 参数日志摘要 / 构造校验
+│  ├─ Tests/Editor/                 # EditMode 测试（556 个）
+│  │  ├─ LLMClientTests.cs          # 42 个：请求体（含 stream:true / System Prompt / tools / 多轮 messages / W6-01 temperature）/ 响应解析（含 tool_calls）/ 错误体提取 / 参数日志摘要 / 构造校验 / W6-02 WithDuration 与 WithAttempts 保留耗时
 │  │  ├─ LLMRequestSettingsTests.cs # 11 个：W6-01 钳制 / 摘要 / 默认值 / EditorPrefs 存取 / 恢复默认 / CreateClient 与请求体链路
+│  │  ├─ RequestUsageLogTests.cs     # 26 个：W6-02 单价表与估算 / 用量记录（usage 优先 / 字符粗估 / 失败记 0）/ 摘要与 Console 日志 / 耗时与费用格式 / JSON 行与转义（无密钥字段）
+│  │  ├─ RequestUsageWriterTests.cs  # 9 个：W6-02 追加写与自动建目录 / UTF-8 无 BOM / 路径解析 / 空记录与空路径失败 / 写失败不抛异常
 │  │  ├─ LLMConfigTests.cs          # 3 个：配置文件读取与校验
 │  │  ├─ LLMErrorHandlingTests.cs   # 16 个：状态码 / 中文提示 / 网络错误 / 重试判定
 │  │  ├─ LLMConfigSecurityTests.cs  # 14 个：Key 优先级 / 保存删除 / 掩码 / 路径偏好
@@ -174,22 +181,23 @@ unity-ai-editor-assistant/
 │     ├─ W5-03-tool-schema-notes.md      # W5-03 工具 Schema 与 tool_calls 解析：4 个工具 / 请求体与解析 / 试跑记录与边界
 │     ├─ W5-04-tool-executor-notes.md    # W5-04 本地工具执行器与多轮回调：参数解析 / 4 个工具执行与 Undo / 多轮 messages / 试跑与边界
 │     ├─ W5-05-e2e-failure-notes.md      # W5-05 端到端测试与失败护栏：5 条指令试跑、模糊指令护栏、失败回滚 Undo 组、tag 预校验、ToolExecutorTests
-│     └─ W6-01-request-settings-notes.md # W6-01 设置页请求参数与窗口状态条：EditorPrefs 存参数、无需重启生效、状态条、日志首行参数摘要
-├─ AGENTS.md                        # 项目约定 v1.1（AI 协作前必读；§9 评测基线）
+│     ├─ W6-01-request-settings-notes.md # W6-01 设置页请求参数与窗口状态条：EditorPrefs 存参数、无需重启生效、状态条、日志首行参数摘要
+│     └─ W6-02-usage-cost-notes.md      # W6-02 请求用量统计、费用估算与请求日志：usage 优先 / 字符粗估、单价表、窗口底部摘要、jsonl 日志（无 Key）
+├─ AGENTS.md                        # 项目约定 v1.2（AI 协作前必读；§9 评测基线）
 ├─ README.md                        # 仓库说明与入口（含「功能清单（v1 草稿）」）
 ├─ tools.json                       # W5-03：4 个工具 Schema 的缩进版导出（由 EditorToolDefinitions.BuildToolsJsonFileContent 生成，单测比对防漂移）
 ├─ .gitignore                       # 忽略 Library/Temp/Logs/UserSettings 等与导出 / 生成产物
 └─ .cursorignore                    # 让 Cursor 索引时跳过 Unity 生成目录与工程文件
 ```
 
-> 说明：`Library/`、`Temp/`、`Obj/`、`Logs/`、`UserSettings/` 等由 Unity 生成或属本机数据，不提交。`Assets/Editor/Generated/`（W5-02 起生成脚本的写入目录）与 `Generated.meta` 已加入 `.gitignore`，生成脚本属于本机产出，不入库。
+> 说明：`Library/`、`Temp/`、`Obj/`、`Logs/`、`UserSettings/` 等由 Unity 生成或属本机数据，不提交。`Assets/Editor/Generated/`（W5-02 起生成脚本的写入目录）与 `Generated.meta` 已加入 `.gitignore`，生成脚本属于本机产出，不入库。请求用量日志 `Logs/ai-assistant-requests.jsonl`（W6-02）也在 `Logs/` 下，随该目录忽略。
 
 ---
 
 ## 4. 改动时间线（从建项开始）
 
 > 日期均为**实际提交日期**（与八周计划表里的「计划周日期」不同：第 2 周提前在 12-21 ~ 12-22 完成）。  
-> 统计：截至 `e7b9730` 共 60 次提交（git 实际计数；第 1 周 8 次 + 第 2 周前环境准备 3 次 + 第 2 周 10 次 + 文档与口径 2 次 + W3-01 2 次 + W3-02 2 次 + W3-03 2 次 + W3-04 2 次 + W3-05 2 次 + W3-06 1 次 + W4-01 2 次 + W4-02 2 次 + W4-03 2 次 + W4-04 2 次 + W4-05 2 次 + W4-06 2 次 + W4-06 收尾 1 次 + W4-06 统计收尾 1 次 + W5-01 1 次 + W5-01 文档同步 1 次 + W5-02 1 次 + W5-02 文档同步 1 次 + W5-03 1 次 + W5-03 文档同步 1 次 + W5-04 1 次 + W5-04 文档同步 1 次 + W5-05 1 次 + W5-05 文档同步 1 次 + W5-06 文档 1 次（`1b2d2bd`）+ W6-01 1 次，明细合计 57 次、另 3 次为早期明细遗漏，以 git 计数 60 次为准）；其后本次 W6-01 文档提交 1 次不计入该口径。
+> 统计：截至 `b4a3b0f` 共 63 次提交（git 实际计数；第 1 周 8 次 + 第 2 周前环境准备 3 次 + 第 2 周 10 次 + 文档与口径 2 次 + W3-01 2 次 + W3-02 2 次 + W3-03 2 次 + W3-04 2 次 + W3-05 2 次 + W3-06 1 次 + W4-01 2 次 + W4-02 2 次 + W4-03 2 次 + W4-04 2 次 + W4-05 2 次 + W4-06 2 次 + W4-06 收尾 1 次 + W4-06 统计收尾 1 次 + W5-01 1 次 + W5-01 文档同步 1 次 + W5-02 1 次 + W5-02 文档同步 1 次 + W5-03 1 次 + W5-03 文档同步 1 次 + W5-04 1 次 + W5-04 文档同步 1 次 + W5-05 1 次 + W5-05 文档同步 1 次 + W5-06 文档 1 次（`1b2d2bd`）+ W6-01 1 次 + W6-01 文档 1 次（`be14e0f`）+ W5-06 demo 跳过文档 1 次（`849ee06`）+ W6-02 1 次（`b4a3b0f`），明细合计 60 次、另 3 次为早期明细遗漏，以 git 计数 63 次为准）；其后本次 W6-02 文档提交 1 次不计入该口径。
 
 ### 4.1 总览
 
@@ -202,7 +210,7 @@ unity-ai-editor-assistant/
 | 第 3 周（交互升级，完成） | 2026-12-25 ~ 12-26 | 11 | W3-01 SSE 流式输出（`SseParser`、`SseDownloadHandler`、`SendChatStreamAsync`、逐字显示，测试 40 → 53）；W3-02 停止按钮与请求取消（主按钮「发送 / 停止 / 正在停止…」切换、停止耗时日志，测试 53 → 60）；W3-03 System Prompt 与固定输出结构（`SystemPrompt` 常量 + 请求体 system 消息 + 窗口开关与结构检查，测试 60 → 69）；W3-04 上下文打包（`ContextPacker` 读取选中脚本、8k 预算截断 + 换行回退、token 粗估、拼到 user message 前、窗口状态提示与截断警告，测试 69 → 96）；W3-05 代码块渲染与一键复制（`CodeBlockParser` 围栏分段、等宽自动折行 + helpBox + 标题栏 + 复制按钮、未闭合块可复制，测试 96 → 116）；W3-06 第 3 周复盘 `docs/weekly/week3.md` 与 `AGENTS.md` v0.3 |
 | 第 4 周（代码审查，完成） | 2026-12-29 | 13 | W4-01 审查输入准备（`ScriptReviewInput` 读取选中 `.cs` 全文、行号前缀文本、行数与字符统计、窗口「审查输入」区与「审查选中脚本」按钮 / 菜单入口、`ContextPacker` 抽共用读取、`BadExample.cs` 埋雷素材，测试 116 → 146）；W4-02 审查 Prompt 与输出 Schema（`ReviewPrompt` 六类审查项 + JSON 数组 Schema、`CodeReviewResult` / `ReviewSeverity` 归一与排序、`ReviewResultParser` 容错解析与失败降级、窗口接入审查请求与统计日志，测试 146 → 211）；W4-03 审查结果列表 UI 与定位（`ReviewIssueLocator` 行号钳制 + 卡片 / 剪贴板 / 日志文案 + `AssetDatabase.OpenAsset` 跳行、窗口「审查结果」区可点击卡片 + 定位 / 复制 + 降级 / 0 条 / 审查中状态，测试 211 → 247）；W4-04 埋雷脚本评测（`BadExample.cs` 去掉答案注释，5 次审查 4/4 雷全检出、平均检出率 100%、误报 0、行号 100%、记录 `W4-04-eval-record.md`）；W4-05 导出审查报告与问题清单（`ReviewReportBuilder` / `ReviewReportWriter`、窗口「导出报告 (.md)」「复制报告」「复制问题清单」、测试 247 → 280）；W4-06 第 4 周复盘（`docs/weekly/week4.md` 量化数据 + `AGENTS.md` v0.4 新增 §9 评测基线与已知坑）；W4-06 收尾（`e831318` 补全 §4.7 第 4 周 7 条文档 / 复盘提交行、校正 4 条提交时间并更新进度标记） |
 | 第 5 周（脚本生成 + Tool Calling，完成） | 2026-12-29 ~ 12-31 | 11 | W4-06 统计收尾（`068d0f6` 对齐提交数统计、补全第 3 周 6 条缺失提交与「文档与口径」记录）；W5-01 自然语言生成 Editor 脚本（`ScriptGenerationPrompt` / `GeneratedScriptResult` / `GeneratedScriptParser`、`LLMResult.FinishReason` 与 `SendChatStreamAsync` 的 `maxTokens`、窗口「生成脚本」按钮与「脚本生成」结果区（类名 / 保存路径 / 五项检查 / 逐行代码预览 / 复制脚本 / 同名提醒）、`finish_reason=length` 与大括号不配平判失败，测试 280 → 339）；W5-01 文档同步（`923c481`：ARCHITECTURE / 练习记录 / README / `AGENTS.md` v0.5）；W5-02 生成脚本保存与目录护栏（`GeneratedScriptWriter` 两道目录护栏 + 覆盖保护、窗口「保存到 Assets/Editor/Generated」与确认框、`SaveGeneratedScript`、`GeneratedScriptParser` 文案更新；同时修正窗口顶部说明折叠 + 外层滚动 + 输出区固定高度与「已到最底部」提示，测试 339 → 361）；W5-03 工具 Schema 与 `tool_calls` 解析（`EditorToolDefinition` / `EditorToolDefinitions` / `ToolCall`、仓库根 `tools.json`、`LLMClient` 支持 `tools` / `tool_choice` 并解析 `tool_calls`、窗口「工具调用（只选择，不执行）」区与「测试工具选择」按钮，测试 361 → 411）；W5-04 本地工具执行器与多轮回调（`ToolArguments` / `ToolInvocation` / `ToolExecutionResult` / `ToolConversation` / `ToolAgentPrompt` / `ToolExecutor`、`LLMClient.SendChatWithMessagesAsync` 与 `BuildMessagesRequestBody`、窗口「执行 AI 操作」确认框 + 多轮循环 + 结果回传 + 最多 3 轮后强制总结，测试 411 → 469）；W5-04 文档同步（`b105251`：ARCHITECTURE / 练习记录 / README / `AGENTS.md` v0.8）；W5-05 端到端测试与失败护栏（`ToolAgentPrompt` 模糊指令护栏 + 完成文案失败计数、`ToolExecutor` 失败 / 异常回滚 Undo 组与 `tag` 预校验、`ToolExecutorTests` 18 个真实调用执行器，测试 469 → 489）；W5-05 文档同步（`54bc03b`：ARCHITECTURE / 练习记录 / README / `AGENTS.md` v0.9）；W5-06 第 5 周复盘（`docs/weekly/week5.md`、`docs/demo/README.md` demo v1 脚本与录制清单、`README.md` 功能清单 v1 草稿、`AGENTS.md` v1.0；本次 W5-06 文档提交不计入本行提交数） |
-| 第 6 周（作品化，进行中） | 2026-12-31 | 1 | W6-01 设置页请求参数与窗口状态条（`LLMRequestSettings`：EditorPrefs 存温度 / 最大 token / 超时 + 钳制 + `CreateClient`；`LLMClient` 可选 `temperature` / `defaultMaxTokens`、请求日志首行参数摘要；设置页请求参数区；窗口顶部状态条与参数摘要；测试 489 → 519；本次 W6-01 文档提交不计入本行提交数） |
+| 第 6 周（作品化，进行中） | 2026-12-31 ~ 2027-01-01 | 2 | W6-01 设置页请求参数与窗口状态条（`LLMRequestSettings`：EditorPrefs 存温度 / 最大 token / 超时 + 钳制 + `CreateClient`；`LLMClient` 可选 `temperature` / `defaultMaxTokens`、请求日志首行参数摘要；设置页请求参数区；窗口顶部状态条与参数摘要；测试 489 → 519）；W6-02 请求用量统计、费用估算与请求日志（`RequestUsageRecord` / `RequestCostEstimator` / `RequestUsageLog` / `RequestUsageWriter`：优先服务端 usage、缺失按字符粗估、按 DeepSeek 公开价目估算费用、追加写 `Logs/ai-assistant-requests.jsonl` 且不含 Key；`LLMResult.DurationMilliseconds` 与 `WithDuration`、`LLMClient` 三个 `Send*` 记录总耗时（流式重试循环抽成 `SendChatStreamWithRetryAsync`）；窗口底部固定显示最近一次请求的耗时 / token / 费用估算，五条链路 6 处调用 `RecordRequestUsage`；测试 519 → 556；本次 W6-01 文档、W5-06 demo 跳过文档与 W6-02 文档提交不计入本行提交数） |
 
 ### 4.2 建项与第 1 周（2026-12-17 ~ 12-19）
 
@@ -318,13 +326,18 @@ unity-ai-editor-assistant/
 
 **W5-06 收尾（第 5 周复盘 + demo v1 脚本 + README 功能清单草稿）**：`docs/weekly/week5.md` 按 week4 格式记录 W5-01 ~ W5-06 的产出、提交、量化数据（5 条指令 5/5、3 个生成需求编译 0/0、4 轮真实接口试跑、测试 280 → 489）、卡点、第 6 周调整与验收对照；`docs/demo/README.md` 写好 60–90 秒 demo v1 的 3 句旁白、分镜时间轴（输入指令 → 每轮确认框 → 改名 / Static → `[AI 总结]` → Ctrl+Z 还原）、录制前准备、录制与剪辑步骤、检查清单（视频文件 `docs/demo/demo-v1.mp4` 需九思在 Unity 实机录制；12-31 九思决定暂时跳过，不阻塞第 6 周）；`README.md` 新增「功能清单（v1 草稿）」12 项功能表 + 适用对象 / 已知限制 / Roadmap，并把第 5 周学习进度改为完成态；`AGENTS.md` 升 v1.0。本周没有新的功能代码，测试仍为 489。
 
-### 4.9 第 6 周：作品化 — 设置页与状态提示（2026-12-31 起）
+### 4.9 第 6 周：作品化 — 设置页状态提示与请求用量（2026-12-31 起）
 
 | 提交 | 时间 | 任务 | 改动要点 | 影响脚本 / 文件 |
 |---|---|---|---|---|
 | `e7b9730` | 12-31 17:29 | W6-01 | 设置页请求参数与窗口状态条：新增 `LLMRequestSettings.cs`（EditorPrefs 存温度 0~2 / 最大 token 64~8192 / 超时 1~300 秒，默认 1.0 / 1024 / 30；`ClampTemperature` / `ClampMaxTokens` / `ClampTimeoutSeconds`、`ResetToDefaults`、`CreateClient(config)`、`FormatSummary`）；`LLMClient` 构造新增可选 `temperature`（`double?`，null 时请求体不带该字段）与 `defaultMaxTokens`（属性 `Temperature` / `DefaultRequestMaxTokens`），`BuildRequestBody` / `BuildMessagesRequestBody` 末尾可选 `temperature`（排在 tools 之前，`FormatTemperature` 不变文化格式），`SendChatStreamAsync` / `SendChatWithMessagesAsync` 的 `maxTokens` 默认改 0（用客户端默认值），三条请求日志第一行输出 `FormatRequestParamsLog`（`temperature=…，max_tokens=…，超时=…s`）；设置页新增「请求参数」区（温度滑块 / 最大 token / 超时 / 应用 / 恢复默认，越界钳制提示）；窗口顶部新增状态条 `HeaderStatusKind`（就绪 / 请求中…（操作）/ 出错：原因）与参数摘要（`OnEnable` / `OnFocus` 刷新），5 条请求链路改用 `CreateClient` 并接入状态，生成脚本 `max_tokens = max(设置值, 4096)`；新增 `LLMRequestSettingsTests` 11 + `LLMClientTests` +14 + `AIAssistantWindowTests` +5（测试 489 → 519）；记录见 `docs/practice/W6-01-request-settings-notes.md` | `LLMRequestSettings.cs`（+ `.meta`）、`LLMClient.cs`、`AIAssistantSettingsWindow.cs`、`AIAssistantWindow.cs`、`LLMRequestSettingsTests.cs`（+ `.meta`）、`LLMClientTests.cs`、`AIAssistantWindowTests.cs` |
+| `be14e0f` | 12-31 17:31 | W6-01 文档 | 同步 W6-01 文档：`docs/ARCHITECTURE.md`（头部 / §2 / §3 / §4 统计截至 `e7b9730` 共 60 次提交 / §4.9 / §5 / §6.19 / §7.1 / §7.2 / §7.5 ~ §7.7 / §7.34 / §8.3 / §10.1）、`docs/practice/W6-01-request-settings-notes.md`（验收时「日志看不到参数」的排查与 `FormatRequestParamsLog` 修正）、`README.md`（功能清单第 13 项 / 测试 519 / 第 6 周进行中）、`AGENTS.md` v1.1（新增 4 条 W6-01 已知坑） | `docs/ARCHITECTURE.md`、`docs/practice/W6-01-request-settings-notes.md`、`README.md`、`AGENTS.md` |
+| `849ee06` | 12-31 17:40 | W5-06 收尾 | demo v1 视频 12-31 决定暂时跳过：`docs/weekly/week5.md` 验收对照 demo 行划掉注「暂时跳过」、Excel 行按核对结果勾上；`docs/demo/README.md` 顶部状态；`README.md` / `AGENTS.md` / `docs/ARCHITECTURE.md` 目录与 §7.8 描述改为「暂时跳过，需要时按清单录制」 | `docs/weekly/week5.md`、`docs/demo/README.md`、`README.md`、`AGENTS.md`、`docs/ARCHITECTURE.md` |
+| `b4a3b0f` | 01-01 19:25 | W6-02 | 请求用量统计、费用估算与请求日志：新增 `RequestUsageRecord.cs`（`UsageScenario` 五种场景；`Create` 优先服务端 usage、成功无 usage 按 `ContextPacker.EstimateTokens` 2 字符 / token 粗估并标 `TokensEstimated`、失败记 0 与 `ErrorKind`）、`RequestCostEstimator.cs`（DeepSeek 公开价目：`deepseek-chat` 输入 2 / 输出 8 元每百万 token、`deepseek-reasoner` 4 / 16，未知模型默认 2 / 8，`IsKnownModel`）、`RequestUsageLog.cs`（`FormatMetrics` / `FormatSummary` / `FormatConsoleLog` / `FormatDuration` / `FormatCost`（¥ 4 位小数）/ `BuildJsonLine`（无 Key / 请求头字段））、`RequestUsageWriter.cs`（`TryAppend` 追加写 `{项目根}/Logs/ai-assistant-requests.jsonl`，UTF-8 无 BOM，失败返回中文原因不抛异常）；`LLMResult` 新增 `DurationMilliseconds` 与 `WithDuration`（`WithAttempts` 保留耗时）；`LLMClient` 三个 `Send*` 用 `Stopwatch` 记录总耗时（流式重试循环抽取 `SendChatStreamWithRetryAsync`）；窗口新增 `_lastUsageSummary` / `RecordRequestUsage` / `DrawUsageFooter`（窗口底部固定显示最近一次请求的耗时 / token / 费用估算），五条链路 6 处接入（对话 / 审查 / 生成脚本 / 工具选择 / AI 操作每轮 + 强制总结轮）；新增 `RequestUsageLogTests` 26 + `RequestUsageWriterTests` 9 + `LLMClientTests` +2（测试 519 → 556）；记录见 `docs/practice/W6-02-usage-cost-notes.md` | `RequestUsageRecord.cs`（+ `.meta`）、`RequestCostEstimator.cs`（+ `.meta`）、`RequestUsageLog.cs`（+ `.meta`）、`RequestUsageWriter.cs`（+ `.meta`）、`LLMResult.cs`、`LLMClient.cs`、`AIAssistantWindow.cs`、`RequestUsageLogTests.cs`（+ `.meta`）、`RequestUsageWriterTests.cs`（+ `.meta`）、`LLMClientTests.cs` |
 
-**W6-01 阶段小结**：第 6 周从「功能能用」进入「可配置、状态可见」。请求参数（温度 / 最大 token / 超时）不再写死——存 `EditorPrefs`、设置页可改、每次请求前 `CreateClient` 重新读取快照，改完不重启不重编译即生效；窗口顶部状态条统一承接五条请求链路的「就绪 / 请求中…（操作）/ 出错：原因」，并显示当前生效参数。验收时发现「Console 看不到 `"max_tokens":2048` / `"temperature":0.5`」并非代码丢参数，而是这两个字段位于长请求体（System Prompt 在前）的末尾、不展开滚动看不到：补充 `FormatRequestParamsLog` 把生效参数放到日志第一行，并新增设置 → 客户端 → 请求体的链路测试锁定；无头 Unity 验证 519/519 passed。测试仍为 **519 个**；`AGENTS.md` 升 v1.1。
+**W6-01 阶段小结**：第 6 周从「功能能用」进入「可配置、状态可见」。请求参数（温度 / 最大 token / 超时）不再写死——存 `EditorPrefs`、设置页可改、每次请求前 `CreateClient` 重新读取快照，改完不重启不重编译即生效；窗口顶部状态条统一承接五条请求链路的「就绪 / 请求中…（操作）/ 出错：原因」，并显示当前生效参数。验收时发现「Console 看不到 `"max_tokens":2048` / `"temperature":0.5`」并非代码丢参数，而是这两个字段位于长请求体（System Prompt 在前）的末尾、不展开滚动看不到：补充 `FormatRequestParamsLog` 把生效参数放到日志第一行，并新增设置 → 客户端 → 请求体的链路测试锁定；无头 Unity 验证 519/519 passed。W6-01 完成时测试 **519 个**；`AGENTS.md` 升 v1.1。
+
+**W6-02 阶段小结**：第 6 周第二项把「用量可见」补齐。每次请求结束后窗口底部固定区显示 `最近一次请求：场景 · 模型 … · 耗时 X.XXs · 输入 … / 输出 … / 合计 … tokens（服务端 usage | 按字符粗估） · 费用约 ¥0.00xx`，Console 同步打印并把记录以 JSON Lines 追加到 `Logs/ai-assistant-requests.jsonl`（已 gitignore，**不放 Key / 请求头**）。实现上把「估算口径」拆成四个纯逻辑文件：`RequestUsageRecord`（usage 优先、无 usage 用 `ContextPacker.EstimateTokens` 2 字符 / token 粗估并标 `TokensEstimated`、失败记 0 + 错误类别）、`RequestCostEstimator`（DeepSeek 公开价目 chat 2 / 8、reasoner 4 / 16，未知模型默认 2 / 8 并标注）、`RequestUsageLog`（摘要 / Console / 耗时与费用格式 / JSON 行，不变文化、¥ 4 位小数）、`RequestUsageWriter`（唯一写文件处，UTF-8 无 BOM 追加，失败返回中文原因不抛异常）；`LLMResult` 加 `DurationMilliseconds` 与 `WithDuration`，`LLMClient` 三个 `Send*` 用 `Stopwatch` 记录整次调用总耗时（含重试与退避，流式重试循环抽成 `SendChatStreamWithRetryAsync`）；窗口 `RecordRequestUsage` 接入五条链路共 6 处（AI 操作每轮 + 强制总结轮），`DrawUsageFooter` 放外层滚动之外固定可见。验证：离线编译 0 / 0，无头 Unity 556 / 556 passed（+37），Unity 验收通过。测试 **556 个**；`AGENTS.md` 升 v1.2。
 
 ---
 
@@ -336,7 +349,7 @@ unity-ai-editor-assistant/
 ┌───────────────────────────── UI 层（UnityAiAssistant.Editor.UI）──────────────────────────────┐
 │  AIAssistantWindow.cs                      AIAssistantSettingsWindow.cs                       │
 │  菜单 Window/AI 助手                        菜单 Window/AI 助手设置                              │
-│  输入 / 发送·停止 / 清空 / 输出区 / 顶部状态条  当前状态 / 请求参数（温度·token·超时） / 临时 Key / 路径 │
+│  输入 / 发送·停止 / 输出区 / 顶部状态条 / 底部用量  当前状态 / 请求参数（温度·token·超时） / 临时 Key / 路径 │
 └───────────────┬────────────────────────────────────────────────┬──────────────────────────────┘
                 │ 调用（读取配置、发请求、展示结果）                │ 调用（读取/修改配置）
                 ▼                                                ▼
@@ -377,6 +390,10 @@ unity-ai-editor-assistant/
 │                                  W5-04 结果与回传 JSON / 多轮 messages / 执行 Prompt 与文案      │
 │                                  ToolExecutor.cs                                              │
 │                                  W5-04 本地工具执行器：唯一改场景入口（4 工具 / Undo / 失败回滚） │
+│                                  RequestUsageRecord.cs + RequestCostEstimator.cs（W6-02）      │
+│                                  请求用量记录（usage 优先 / 字符粗估）/ 费用估算（单价表）       │
+│                                  RequestUsageLog.cs + RequestUsageWriter.cs（W6-02）           │
+│                                  用量摘要 / JSON 行（无 Key）/ 追加写 Logs/ai-assistant-…       │
 └───────────────┬───────────────────────────────────────────────────────────────────────────────┘
                 │ HTTPS POST {baseUrl}/chat/completions（Bearer 放请求头，不写日志）
                 ▼
@@ -394,16 +411,20 @@ unity-ai-editor-assistant/
 | UI → Core | ✅ | 窗口只调用 Core 的公开 API；不直接拼 JSON 或发请求 |
 | Core → UI | ❌ | Core 不引用任何 EditorWindow，便于单测 |
 | Tests → Core | ✅ | 测试可访问 `internal` 静态方法（同程序集） |
-| Core → UnityEditor | `LLMConfig` 用 `EditorPrefs`；`ContextPacker` 用 `Selection` / `AssetDatabase`；`ScriptReviewInput` 经 `ContextPacker.TryReadSelectedScriptText` 读选中脚本；`ReviewIssueLocator` 用 `AssetDatabase.LoadAssetAtPath` / `OpenAsset` 定位脚本；`LLMClient` / `SseDownloadHandler` 用 `UnityWebRequest`；`ReviewReportBuilder` / `ReviewReportWriter` 只用 `System.*`（不碰 Unity API）；`ScriptGenerationPrompt` / `GeneratedScriptResult` / `GeneratedScriptParser` / `GeneratedScriptWriter` 只用 `System.*`（不碰 Unity API；`AssetDatabase.Refresh` 由窗口在保存成功后调用）；`EditorToolDefinition` / `EditorToolDefinitions` / `ToolCall` 只用 `System.*`（W5-03 只定义 Schema 与解析结果，不执行任何场景操作）；`ToolArguments` / `ToolInvocation` / `ToolExecutionResult` / `ToolConversation` / `ToolAgentPrompt` 只用 `System.*`（W5-04 的纯逻辑部分，可离线单测）；**只有 `ToolExecutor` 调 Unity Editor API 改场景**（`Undo` / `GameObject` / `PrefabUtility` / `AssetDatabase.LoadAssetAtPath` / `EditorSceneManager.MarkSceneDirty` / 反射 `Type`） | 整个程序集本就是 Editor-only，无需再拆 |
+| Core → UnityEditor | `LLMConfig` 用 `EditorPrefs`；`ContextPacker` 用 `Selection` / `AssetDatabase`；`ScriptReviewInput` 经 `ContextPacker.TryReadSelectedScriptText` 读选中脚本；`ReviewIssueLocator` 用 `AssetDatabase.LoadAssetAtPath` / `OpenAsset` 定位脚本；`LLMClient` / `SseDownloadHandler` 用 `UnityWebRequest`；`ReviewReportBuilder` / `ReviewReportWriter` 只用 `System.*`（不碰 Unity API）；`ScriptGenerationPrompt` / `GeneratedScriptResult` / `GeneratedScriptParser` / `GeneratedScriptWriter` 只用 `System.*`（不碰 Unity API；`AssetDatabase.Refresh` 由窗口在保存成功后调用）；`EditorToolDefinition` / `EditorToolDefinitions` / `ToolCall` 只用 `System.*`（W5-03 只定义 Schema 与解析结果，不执行任何场景操作）；`ToolArguments` / `ToolInvocation` / `ToolExecutionResult` / `ToolConversation` / `ToolAgentPrompt` 只用 `System.*`（W5-04 的纯逻辑部分，可离线单测）；**只有 `ToolExecutor` 调 Unity Editor API 改场景**（`Undo` / `GameObject` / `PrefabUtility` / `AssetDatabase.LoadAssetAtPath` / `EditorSceneManager.MarkSceneDirty` / 反射 `Type`）；W6-02 的 `RequestUsageRecord` / `RequestCostEstimator` / `RequestUsageLog` / `RequestUsageWriter` 只用 `System.*`（`Application.dataPath` 由窗口传给 `TryAppend`） | 整个程序集本就是 Editor-only，无需再拆 |
 
 ### 5.2 模块职责速查
 
 | 模块 | 对外职责 | 不负责 |
 |---|---|---|
 | `LLMConfig` | 决定「用哪个 Key、哪个地址、哪个模型」；读写本地配置；校验 `baseUrl`；掩码 | 不发请求、不管重试、不碰 UI |
-| `LLMClient` | 发请求（普通 / 流式 SSE；非流式可带可选 `toolsJson` 追加 `tools` + `tool_choice:"auto"`；W5-04 新增 `SendChatWithMessagesAsync` 用完整 messages 数组发多轮工具对话）、超时、重试、取消、解析成功/失败响应（含 `tool_calls`）、生成中文提示、打日志（W6-01：可选 `temperature` / `defaultMaxTokens`，请求体可选 `temperature`，请求日志第一行输出生效参数摘要） | 不读写配置文件、不碰 EditorWindow、不保存历史、不执行工具 |
+| `LLMClient` | 发请求（普通 / 流式 SSE；非流式可带可选 `toolsJson` 追加 `tools` + `tool_choice:"auto"`；W5-04 新增 `SendChatWithMessagesAsync` 用完整 messages 数组发多轮工具对话）、超时、重试、取消、解析成功/失败响应（含 `tool_calls`）、生成中文提示、打日志（W6-01：可选 `temperature` / `defaultMaxTokens`，请求体可选 `temperature`，请求日志第一行输出生效参数摘要；W6-02：三个 `Send*` 用 `Stopwatch` 把总耗时写入 `LLMResult.DurationMilliseconds`） | 不读写配置文件、不碰 EditorWindow、不保存历史、不执行工具 |
 | `LLMRequestSettings` | W6-01：请求参数（温度 0~2 / 最大 token 64~8192 / 超时 1~300 秒）的 `EditorPrefs` 存取、钳制、恢复默认、`CreateClient(config)`（每次请求前读最新参数）、`FormatSummary` 单行摘要 | 不发请求、不管 Key / 模型 / baseUrl（仍在 `LLMConfig`）、不碰 UI |
-| `LLMResult` | 承载一次调用的结果（成功内容 / token / `FinishReason` / `ToolCalls`（W5-03）/ 错误类别 / 尝试次数） | 不做 I/O、不管状态机、不执行工具 |
+| `RequestUsageRecord` | W6-02：一次请求的用量记录（`UsageScenario` + 模型 / token / `TokensEstimated` / 耗时 / 成功 / `ErrorKind` / `Attempts` / `CostCny`）；`Create` 纯函数：失败记 0，成功优先服务端 `usage`，无 `usage` 按字符粗估（2 字符 / token） | 不发请求、不写文件、不碰 UI；不持有 Key |
+| `RequestCostEstimator` | W6-02：按 token 估算费用（元）——模型名包含匹配单价表（chat 2 / 8、reasoner 4 / 16、未知默认 2 / 8），`Estimate` / `ResolvePrice` / `IsKnownModel` | 不是账单、不读配置、不写文件、不碰 UI |
+| `RequestUsageLog` | W6-02：用量文案与 JSON 行——`FormatMetrics` / `FormatSummary` / `FormatConsoleLog` / `FormatDuration` / `FormatCost` / `BuildJsonLine`（含 JSON 转义，字段固定、无密钥 / 请求头字段） | 不写文件（委托 `RequestUsageWriter`）、不碰 UI |
+| `RequestUsageWriter` | W6-02：用量日志落盘（唯一写文件处）——`ResolveLogPath`（`{项目根}/Logs/ai-assistant-requests.jsonl`）、`TryAppend` 追加写（UTF-8 无 BOM、自动建目录、失败返回中文原因不抛异常） | 不生成内容（委托 `RequestUsageLog`）、不碰 UI |
+| `LLMResult` | 承载一次调用的结果（成功内容 / token / `FinishReason` / `ToolCalls`（W5-03）/ 错误类别 / 尝试次数 / `DurationMilliseconds` 与 `WithDuration`（W6-02）） | 不做 I/O、不管状态机、不执行工具 |
 | `SseParser` | 把任意切分的 SSE 字节流解析成 `Delta` / `Done` 事件，并收集 `usage` / `finish_reason` / 错误 | 不碰网络、不碰 UnityAPI 之外的线程或界面，不发回调 |
 | `SseDownloadHandler` | `DownloadHandlerScript` 子类：`ReceiveData` 收字节 → 喂 `SseParser` → 事件入队（加锁）；保留前 4KB 原始文本供错误提取 | 不解析业务语义、不调用 UI |
 | `SystemPrompt` | 定义 `Default`（角色 / 范围 / 硬约束 / 固定三节输出格式）、三节标题常量与 `FindMissingSections` 结构校验 | 不拼请求体、不调用 UI、不做网络请求 |
@@ -429,7 +450,7 @@ unity-ai-editor-assistant/
 | `ToolConversation` | W5-04 多轮工具对话 messages（纯 `System.*`）：`system` / `user` / `assistant(tool_calls)` / `tool` 消息拼接与转义、`EffectiveCallId` 兜底 id、`ToMessagesJson(systemPromptOverride)` 替换 system、`MessageCount` | 不发请求、不执行工具、不碰 UI |
 | `ToolAgentPrompt` | W5-04 执行阶段文案（纯函数）：`SystemPrompt`（未完成继续调用工具、完成再总结）、`SummaryInstruction`、`MaxToolRounds = 3`、确认框标题 / 按钮 / `FormatConfirmMessage`、请求 / 轮次 / 待确认 / 取消 / 执行 / 上限 / 完成 / 无 tool call / 停止 / 空指令的状态与日志文案（W5-05：模糊指令护栏；`FormatCompletedStatus/Log` 支持 `failedCount` 失败计数） | 不发请求、不执行、不碰 UI |
 | `ToolExecutor` | W5-04 本地工具执行器（**唯一改场景入口**）：`Execute(call)` 解析校验后分派 `create_object` / `rename_objects` / `set_property` / `add_component`；每次调用一个 Undo 组（`IncrementCurrentGroup` + `CollapseUndoOperations`）；找不到对象 / 组件 / 预制体 / 标签或参数非法只报错不改场景；不抛异常（W5-05：失败 / 异常时 `Undo.RevertAllDownToGroup` 回滚本次 Undo 组，`tag` 用 `InternalEditorUtility.tags` 预校验） | 不弹确认框（窗口调 `EditorUtility.DisplayDialog`）、不拼对话 messages（委托 `ToolConversation`）、不保存场景、不执行脚本、不碰 UI |
-| `AIAssistantWindow` | 交互：输入、System Prompt 开关、附上选中脚本开关与状态提示、W6-01 顶部状态条（`HeaderStatusKind`：就绪 / 请求中…（操作）/ 出错：原因）与当前参数摘要（`OnEnable` / `OnFocus` 刷新）、审查输入区（W4-01：摘要 / 折叠预览 / 未选中提示）、「审查选中脚本」入口（W4-02：发起审查请求 + 解析 + 降级提示）、审查结果区（W4-03：可点击问题卡片 + 定位 / 复制 + 状态提示；W4-05：导出报告 / 复制报告 / 复制问题清单）、「生成脚本」入口与「脚本生成」结果区（W5-01：类名 / 建议保存路径 / 五项检查 / 逐行代码预览 / 复制脚本 / 同名提醒；W5-02：「保存到 Assets/Editor/Generated」确认后落盘 + 刷新编译）、工具调用区（W5-03：「仅测试选择」只展示模型返回的工具名与参数 JSON；W5-04：「执行 AI 操作」→ 每轮确认框 → `ToolExecutor` 执行 → 结果回传 → 多轮直到总结，最多 3 轮；W5-05：累计失败调用数并在完成状态行写明成功 / 失败个数）、主按钮状态机（发送 / 停止 / 正在停止…）、取消、输出区（文本 / 代码块等宽渲染 + 一键复制 + 底部「已到最底部」提示）、窗口整体外层滚动与顶部说明折叠、生命周期（关窗取消、取消选中事件与 update 订阅） | 不解析 JSON、不拼请求体、不直接读脚本文件（委托 `ContextPacker` / `ScriptReviewInput`）、不手写围栏解析（委托 `CodeBlockParser`）、不手写审查解析（委托 `ReviewResultParser`）、不直接调 `OpenAsset`（委托 `ReviewIssueLocator`）、不拼报告 Markdown / 不直接 `File.WriteAllText`（委托 `ReviewReportBuilder` / `ReviewReportWriter`）、不手写生成解析（委托 `GeneratedScriptParser`）、生成脚本的落盘只经 `GeneratedScriptWriter`（窗口只做护栏调用 → 确认框 → 刷新）、不改场景（工具执行只经 `ToolExecutor`，窗口只做确认框 → 调用 → 回传消息 → 展示）、不直接 `new LLMClient`（W6-01 起统一 `LLMRequestSettings.CreateClient`） |
+| `AIAssistantWindow` | 交互：输入、System Prompt 开关、附上选中脚本开关与状态提示、W6-01 顶部状态条（`HeaderStatusKind`：就绪 / 请求中…（操作）/ 出错：原因）与当前参数摘要（`OnEnable` / `OnFocus` 刷新）、审查输入区（W4-01：摘要 / 折叠预览 / 未选中提示）、「审查选中脚本」入口（W4-02：发起审查请求 + 解析 + 降级提示）、审查结果区（W4-03：可点击问题卡片 + 定位 / 复制 + 状态提示；W4-05：导出报告 / 复制报告 / 复制问题清单）、「生成脚本」入口与「脚本生成」结果区（W5-01：类名 / 建议保存路径 / 五项检查 / 逐行代码预览 / 复制脚本 / 同名提醒；W5-02：「保存到 Assets/Editor/Generated」确认后落盘 + 刷新编译）、工具调用区（W5-03：「仅测试选择」只展示模型返回的工具名与参数 JSON；W5-04：「执行 AI 操作」→ 每轮确认框 → `ToolExecutor` 执行 → 结果回传 → 多轮直到总结，最多 3 轮；W5-05：累计失败调用数并在完成状态行写明成功 / 失败个数）、主按钮状态机（发送 / 停止 / 正在停止…）、取消、输出区（文本 / 代码块等宽渲染 + 一键复制 + 底部「已到最底部」提示）、窗口整体外层滚动与顶部说明折叠、生命周期（关窗取消、取消选中事件与 update 订阅）、W6-02 窗口底部「请求用量与费用估算」（`RecordRequestUsage` / `DrawUsageFooter`） | 不解析 JSON、不拼请求体、不直接读脚本文件（委托 `ContextPacker` / `ScriptReviewInput`）、不手写围栏解析（委托 `CodeBlockParser`）、不手写审查解析（委托 `ReviewResultParser`）、不直接调 `OpenAsset`（委托 `ReviewIssueLocator`）、不拼报告 Markdown / 不直接 `File.WriteAllText`（委托 `ReviewReportBuilder` / `ReviewReportWriter`）、不手写生成解析（委托 `GeneratedScriptParser`）、生成脚本的落盘只经 `GeneratedScriptWriter`（窗口只做护栏调用 → 确认框 → 刷新）、不改场景（工具执行只经 `ToolExecutor`，窗口只做确认框 → 调用 → 回传消息 → 展示）、不直接 `new LLMClient`（W6-01 起统一 `LLMRequestSettings.CreateClient`）、不直接写请求日志 / 不拼日志 JSON（委托 `RequestUsageWriter` / `RequestUsageLog`） |
 | `AIAssistantSettingsWindow` | 交互：展示配置状态与来源、输入 Key、保存/删除/迁移/改路径；W6-01 请求参数区（温度滑块 / 最大 token / 超时 / 应用 / 恢复默认） | 不直接读写文件（全部委托 `LLMConfig`）；请求参数存取委托 `LLMRequestSettings` |
 | 测试 | 锁定请求体格式、解析、错误分类、提示文案、Key 优先级与磁盘行为 | 不发真实网络请求 |
 
@@ -1462,6 +1483,41 @@ CopyIssue(index, issue)
 
 **边界**：超时对非流式是总时长、对流式是空闲超时（沿用 W3-01）；温度 / 最大 token / 超时不影响 `LLMConfig` 的 Base URL / 模型名 / Key；不做日志文件与成本统计（W6-02）。测试：`LLMRequestSettingsTests` 11 + `LLMClientTests`（temperature 请求体 / 格式 / 构造校验 / `FormatRequestParamsLog` 14 个）+ `AIAssistantWindowTests`（`FormatHeaderStatus` / `GetHeaderStatusMessageType` 5 个）；记录见 `docs/practice/W6-01-request-settings-notes.md`。
 
+### 6.20 请求用量、费用估算与请求日志（W6-02）
+
+```
+窗口发请求（5 条链路任一）
+  → LLMClient.Send*：Stopwatch 包住重试循环 → result.WithDuration(耗时)
+  → 窗口 RecordRequestUsage(场景, config.Model, result, 请求文本, 回复文本)
+      → RequestUsageRecord.Create(场景, 模型, result, 请求文本, 回复文本, DateTime.Now)
+          // 失败 → token / 费用 0，留 ErrorKind 与耗时；成功 → 服务端 usage 优先，无 usage 按 2 字符 / token 粗估
+      → _lastUsageSummary = RequestUsageLog.FormatSummary(record)      // 窗口底部（外层滚动之外）显示
+      → RequestUsageWriter.TryAppend(Application.dataPath, record, out logPath, out writeError)
+          // 追加写 {项目根}/Logs/ai-assistant-requests.jsonl（UTF-8 无 BOM，一行一条 JSON）
+      → Debug.Log / Debug.LogWarning(RequestUsageLog.FormatConsoleLog(record, logPath, writeError))
+  → ApplyResultHeaderStatus(result) / 更新输出区
+```
+
+| 项 | 约定 |
+|---|---|
+| 记录范围 | 对话（`Chat`）/ 审查（`Review`）/ 生成脚本（`GenerateScript`）/ 工具选择（`ToolSelect`）/ AI 操作每一轮与强制总结轮（`ToolOperation`） |
+| token 来源 | 优先 `LLMResult.PromptTokens` / `CompletionTokens` / `TotalTokens`（服务端 `usage`，流式取结束前的 `usage`）；成功但都为 0 → `ContextPacker.EstimateTokens(字符数)` 粗估并置 `TokensEstimated`（摘要 / 日志标「按字符粗估」「按粗估 token」） |
+| 耗时 | `LLMResult.DurationMilliseconds`：整次 `Send*` 从开始到返回（含重试与退避等待），由 `Stopwatch` 测量后 `WithDuration` 写入 |
+| 费用估算 | `RequestCostEstimator.Estimate(model, prompt, completion)`：`deepseek-chat` 输入 2 / 输出 8 元每百万 token、`deepseek-reasoner` 4 / 16、未知模型默认 2 / 8（标「默认单价」）；仅供参考，不是账单，不进配置 |
+| 失败 / 取消 | token 与费用记 0，保留 `ErrorKind`（`LLMResult.Kind` 名称）、`Attempts` 与耗时；摘要显示 `失败（Timeout）`，不显示费用 |
+| 窗口底部 | `DrawUsageFooter()` 位于外层 `ScrollView` 之外固定可见：标题「请求用量与费用估算」+ `FormatSummary` + `HintText`；只显示最近一次请求，历史看 jsonl |
+| 日志文件 | `{项目根}/Logs/ai-assistant-requests.jsonl`（`Logs/` 已在 `.gitignore`，不入库）；UTF-8 无 BOM、追加写、目录不存在自动创建；写失败只打 Warning，不影响请求结果 |
+| JSON 字段 | `time`（`yyyy-MM-dd HH:mm:ss`）/ `scenario` / `model` / `promptTokens` / `completionTokens` / `totalTokens` / `tokensEstimated` / `durationMs` / `attempts` / `success` / `errorKind` / `costCny`；**没有 Key / 请求头字段** |
+
+**验收日志**（Console + 窗口底部 + 日志文件）：
+
+- 窗口底部：`最近一次请求：对话 · 模型 deepseek-chat · 耗时 1.23s · 输入 1,422 / 输出 286 / 合计 1,708 tokens（服务端 usage） · 费用约 ¥0.0051`
+- Console：`[AI 助手] 请求用量：对话 · 模型 deepseek-chat · 耗时 1.23s · 输入 1,422 / 输出 286 / 合计 1,708 tokens（服务端 usage） · 费用约 ¥0.0051；已追加到请求日志 F://Projects//unity-ai-editor-assistant//Logs//ai-assistant-requests.jsonl`
+- 日志一行：`{"time":"2027-01-01 19:10:02","scenario":"对话","model":"deepseek-chat","promptTokens":1422,"completionTokens":286,"totalTokens":1708,"tokensEstimated":false,"durationMs":1234,"attempts":1,"success":true,"errorKind":"","costCny":0.005132}`
+- 排查：出现「按字符粗估」说明该次响应没有 `usage`（兜底，属正常）；产物在 `Logs/` 下，`git status` 不应看到它。
+
+**边界**：不做跨请求汇总 / 预算告警 / 按天统计；单价表写死在 `RequestCostEstimator` 常量里（改价要改代码 + 测试）；不改请求体、响应解析与重试逻辑。
+
 ---
 
 ## 7. 脚本说明
@@ -1470,10 +1526,14 @@ CopyIssue(index, issue)
 
 | 脚本 | 层 | 命名空间 | 行数 | 职责 | 测试数 |
 |---|---|---|---|---|---|
-| `Assets/Editor/Core/LLMClient.cs` | Core | `UnityAiAssistant.Editor.Core` | 1053 | LLM 请求（普通 / 流式 SSE / W5-04 多轮 messages）、超时、重试、取消、system 消息、可选 `maxTokens`、`finish_reason` 回填、可选 `toolsJson`（W5-03：追加 `tools` + `tool_choice:"auto"`）、响应解析（含 `tool_calls`）与错误文案；W6-01：可选 `temperature`（`double?`）/ `defaultMaxTokens`、请求体可选 `temperature`、默认 `maxTokens=0` 用客户端值、请求日志首行 `FormatRequestParamsLog` | 40 |
+| `Assets/Editor/Core/LLMClient.cs` | Core | `UnityAiAssistant.Editor.Core` | 1071 | LLM 请求（普通 / 流式 SSE / W5-04 多轮 messages）、超时、重试、取消、system 消息、可选 `maxTokens`、`finish_reason` 回填、可选 `toolsJson`（W5-03：追加 `tools` + `tool_choice:"auto"`）、响应解析（含 `tool_calls`）与错误文案；W6-01：可选 `temperature`（`double?`）/ `defaultMaxTokens`、请求体可选 `temperature`、默认 `maxTokens=0` 用客户端值、请求日志首行 `FormatRequestParamsLog`；W6-02：三个 `Send*` 用 `Stopwatch` 记录总耗时（`WithDuration`），流式重试循环抽成 `SendChatStreamWithRetryAsync` | 42 |
 | `Assets/Editor/Core/LLMRequestSettings.cs` | Core | `UnityAiAssistant.Editor.Core` | 147 | W6-01：请求参数设置（温度 0~2 / 最大 token 64~8192 / 超时 1~300 秒；`EditorPrefs` 存取、钳制、`ResetToDefaults`、`CreateClient(config)`、`FormatSummary`） | 11（`LLMRequestSettingsTests`） |
+| `Assets/Editor/Core/RequestUsageRecord.cs` | Core | `UnityAiAssistant.Editor.Core` | 178 | W6-02：请求用量记录（`UsageScenario` 五种场景、模型 / token / `TokensEstimated` / 耗时 / 成功 / `ErrorKind` / `Attempts` / 费用）；`Create` 优先服务端 usage，成功无 usage 按字符粗估（2 字符 / token），失败记 0 | 覆盖于 `RequestUsageLogTests` |
+| `Assets/Editor/Core/RequestCostEstimator.cs` | Core | `UnityAiAssistant.Editor.Core` | 84 | W6-02：费用估算（元）——`ResolvePrice` 单价表（chat 2 / 8、reasoner 4 / 16、未知默认 2 / 8）、`Estimate`、`IsKnownModel` | 覆盖于 `RequestUsageLogTests` |
+| `Assets/Editor/Core/RequestUsageLog.cs` | Core | `UnityAiAssistant.Editor.Core` | 224 | W6-02：用量文案与 JSON 行——`DescribeScenario` / `FormatDuration` / `FormatCost` / `FormatMetrics` / `FormatSummary` / `FormatConsoleLog` / `BuildJsonLine`（字段固定、无 Key / 请求头） | 26（`RequestUsageLogTests`） |
+| `Assets/Editor/Core/RequestUsageWriter.cs` | Core | `UnityAiAssistant.Editor.Core` | 93 | W6-02：用量日志落盘——`ResolveLogPath`（`Logs/ai-assistant-requests.jsonl`）、`TryAppend` 追加写（UTF-8 无 BOM、自动建目录、失败返回原因不抛异常） | 9（`RequestUsageWriterTests`） |
 | `Assets/Editor/Core/LLMConfig.cs` | Core | `UnityAiAssistant.Editor.Core` | 369 | 配置读取/保存/校验、Key 优先级、掩码、路径 | 3 + 14 |
-| `Assets/Editor/Core/LLMResult.cs` | Core | `UnityAiAssistant.Editor.Core` | 143 | 调用结果不可变对象、错误枚举、重试判定、`FinishReason`（W5-01）、`ToolCalls` / `HasToolCalls`（W5-03） | 覆盖于上述测试 |
+| `Assets/Editor/Core/LLMResult.cs` | Core | `UnityAiAssistant.Editor.Core` | 171 | 调用结果不可变对象、错误枚举、重试判定、`FinishReason`（W5-01）、`ToolCalls` / `HasToolCalls`（W5-03）、`DurationMilliseconds` / `WithDuration`（W6-02） | 覆盖于上述测试 |
 | `Assets/Editor/Core/SseParser.cs` | Core | `UnityAiAssistant.Editor.Core` | 323 | SSE 增量解析（字节缓冲、Delta/Done 事件、usage、错误块） | 12 |
 | `Assets/Editor/Core/SseDownloadHandler.cs` | Core | `UnityAiAssistant.Editor.Core` | 143 | `DownloadHandlerScript`：收字节 → 喂解析器 → 事件入队；保留前 4KB 原文 | 间接（经 `SseParserTests` / `LLMClient`） |
 | `Assets/Editor/Core/SystemPrompt.cs` | Core | `UnityAiAssistant.Editor.Core` | 95 | System Prompt 常量（角色 / 范围 / 约束 / 固定三节输出）、标题常量、结构校验 | 6 |
@@ -1499,9 +1559,9 @@ CopyIssue(index, issue)
 | `Assets/Editor/Core/ToolAgentPrompt.cs` | Core | `UnityAiAssistant.Editor.Core` | 215 | W5-04：执行用 `SystemPrompt`（未完成继续调用、完成再总结）、`SummaryInstruction`、`MaxToolRounds = 3`、确认框标题 / 按钮 / `FormatConfirmMessage` 与全部状态 / 日志文案；W5-05：模糊 / 错误指令护栏、`FormatCompletedStatus/Log` 的 `failedCount` 失败计数 | 20（`ToolConversationTests`） |
 | `Assets/Editor/Core/ToolExecutor.cs` | Core | `UnityAiAssistant.Editor.Core` | 678 | W5-04：本地工具执行器（唯一改场景入口）——`create_object` / `rename_objects` / `set_property` / `add_component`；每次调用一个 Undo 组；找不到对象 / 组件 / 预制体 / 标签或参数非法只报错不改场景；W5-05：失败 / 异常 `RevertAllDownToGroup` 回滚本次 Undo 组、`tag` 预校验 | 18（`ToolExecutorTests` 真实调用；纯逻辑在 `ToolInvocation` 等） |
 | `Assets/Editor/Core/CodeBlockParser.cs` | Core | `UnityAiAssistant.Editor.Core` | 260 | 按 ` ``` ` 围栏切分文本 / 代码块、流式未闭合块、语言显示名、标题与统计文案（纯逻辑） | 18 |
-| `Assets/Editor/UI/AIAssistantWindow.cs` | UI | `UnityAiAssistant.Editor.UI` | 2726 | 聊天窗口：输入、System Prompt / 附上选中脚本开关与状态提示、W6-01 顶部状态条（就绪 / 请求中…（操作）/ 出错：原因）与当前参数摘要（`OnEnable` / `OnFocus` 刷新）、审查输入区与「审查选中脚本」入口（W4-02 发起审查请求 + 解析 + 降级提示）、审查结果区（W4-03 可点击问题卡片 + 定位 / 复制；W4-05 导出报告 / 复制报告 / 复制问题清单）、「生成脚本」入口与脚本生成结果区（W5-01 类名 / 建议保存路径 / 五项检查 / 逐行代码预览 / 复制脚本 / 同名提醒；W5-02 保存确认 + 刷新编译）、工具调用区（W5-03「仅测试选择」只展示；W5-04「执行 AI 操作」确认后执行 + 结果回传 + 多轮直到总结；W5-05 失败计数）、发送/停止主按钮、流式输出区（代码块等宽逐行渲染 + 一键复制 + 底部提示）、窗口外层滚动与顶部说明折叠 | 29（纯逻辑） |
+| `Assets/Editor/UI/AIAssistantWindow.cs` | UI | `UnityAiAssistant.Editor.UI` | 2796 | 聊天窗口：输入、System Prompt / 附上选中脚本开关与状态提示、W6-01 顶部状态条（就绪 / 请求中…（操作）/ 出错：原因）与当前参数摘要（`OnEnable` / `OnFocus` 刷新）、审查输入区与「审查选中脚本」入口（W4-02 发起审查请求 + 解析 + 降级提示）、审查结果区（W4-03 可点击问题卡片 + 定位 / 复制；W4-05 导出报告 / 复制报告 / 复制问题清单）、「生成脚本」入口与脚本生成结果区（W5-01 类名 / 建议保存路径 / 五项检查 / 逐行代码预览 / 复制脚本 / 同名提醒；W5-02 保存确认 + 刷新编译）、工具调用区（W5-03「仅测试选择」只展示；W5-04「执行 AI 操作」确认后执行 + 结果回传 + 多轮直到总结；W5-05 失败计数）、发送/停止主按钮、流式输出区（代码块等宽逐行渲染 + 一键复制 + 底部提示）、窗口外层滚动与顶部说明折叠、W6-02 窗口底部「请求用量与费用估算」（`RecordRequestUsage` / `DrawUsageFooter`） | 29（纯逻辑） |
 | `Assets/Editor/UI/AIAssistantSettingsWindow.cs` | UI | `UnityAiAssistant.Editor.UI` | 460 | 设置窗口：Key 状态与来源、临时 Key、保存/删除/迁移/路径；W6-01 请求参数区（温度滑块 / 最大 token / 超时 / 应用 / 恢复默认） | — |
-| `Assets/Tests/Editor/LLMClientTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 519 | 请求体拼装（含 `stream:true`、system 消息、W5-03 `tools` + `tool_choice`、W5-04 `BuildMessagesRequestBody` 多轮 messages、W6-01 `temperature` 位置 / 格式 / 与 tools 顺序 / null 时旧请求体一致）、响应解析（含 `tool_calls` 单 / 多 / 残缺）、错误体提取、W6-01 `FormatRequestParamsLog` 与构造参数校验 | 40 |
+| `Assets/Tests/Editor/LLMClientTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 548 | 请求体拼装（含 `stream:true`、system 消息、W5-03 `tools` + `tool_choice`、W5-04 `BuildMessagesRequestBody` 多轮 messages、W6-01 `temperature` 位置 / 格式 / 与 tools 顺序 / null 时旧请求体一致）、响应解析（含 `tool_calls` 单 / 多 / 残缺）、错误体提取、W6-01 `FormatRequestParamsLog` 与构造参数校验；W6-02 `WithDuration` 与 `WithAttempts` 保留耗时 | 42 |
 | `Assets/Tests/Editor/LLMConfigTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 73 | 本地配置文件读取与校验 | 3 |
 | `Assets/Tests/Editor/LLMErrorHandlingTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 181 | 状态码映射、中文提示、网络错误翻译、重试判定、构造参数 | 16 |
 | `Assets/Tests/Editor/LLMConfigSecurityTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 266 | Key 优先级、保存/删除、掩码、`baseUrl` 协议、路径偏好 | 14 |
@@ -1526,12 +1586,14 @@ CopyIssue(index, issue)
 | `Assets/Tests/Editor/ToolConversationTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 262 | W5-04：system + user 顺序、空白 system 省略、assistant 消息与 `tool_calls` 数组（多调用保序、空 arguments → `{}`、null 调用占位）、tool 消息 id 与转义、`EffectiveCallId`、`ToMessagesJson` 替换 system、完整两轮角色顺序、`Quote` 转义、`SystemPrompt` 关键词、`FormatConfirmMessage`、状态与日志文案一致性；W5-05：模糊指令 Prompt 护栏、完成状态 / 日志带失败个数 | 20 |
 | `Assets/Tests/Editor/ToolExecutorTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 408 | W5-05：在测试运行器临时场景真实调用 `ToolExecutor`——`rename_objects` / `set_property` / `add_component` / `create_object` 正常与失败路径、失败不改场景、`Undo.PerformUndo` 一次撤销整个调用、失败不留空 Undo 组 | 18 |
 | `Assets/Tests/Editor/LLMRequestSettingsTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 202 | W6-01：温度 / 最大 token / 超时钳制与摘要文案、默认值与 `LLMClient` 常量一致、`EditorPrefs` 存取与越界钳制、`ResetToDefaults`、`CreateClient` 读取设置、设置 0.5 / 2048 / 60 → 客户端 → 两条请求体含 `"max_tokens":2048,"temperature":0.5}` + 日志首行摘要 | 11 |
+| `Assets/Tests/Editor/RequestUsageLogTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 372 | W6-02：单价表（chat / reasoner / 未知 / 含前后缀 / 空）、`Estimate` 与负数钳制、`RequestUsageRecord.Create`（服务端 usage / 无 usage 粗估 / 失败记 0 / 空模型 / null 抛异常）、场景标签、`FormatDuration` / `FormatCost`、`FormatMetrics`（成功 / 重试 / 未知模型 / 粗估 / 失败）、`FormatSummary`（null 占位）、`FormatConsoleLog`（路径 / 写失败）、`BuildJsonLine` 字段 / 失败 / 转义 / 无密钥字段 | 26 |
+| `Assets/Tests/Editor/RequestUsageWriterTests.cs` | Tests | `UnityAiAssistant.Editor.Tests` | 171 | W6-02：`ResolveLogPath`（正常 / 空）、`TryAppend` 建目录落盘 / 追加两条保序 / UTF-8 无 BOM / 文件无密钥字段 / 空记录与空路径失败 / 目录被占时返回失败不抛异常 | 9 |
 | `Assets/Scripts/Test/BadExample.cs` | 测试素材 | `UnityAiAssistant.Test` | 26 | W4-01/W4-04 代码审查评测用埋雷脚本（4 雷：`public float moveSpeed` L8、`_target` 未判空 L14、每帧 `new List` L16、每帧 `GetComponent` L19；W4-04 已去掉答案注释；运行时程序集，不进入 Editor 测试） | — |
 | `tools.json`（仓库根） | 数据文件 | — | 114 | W5-03：4 个工具 Schema 的缩进版导出（由 `EditorToolDefinitions.BuildToolsJsonFileContent()` 生成，5,416 字节 / 4,026 字符；`EditorToolDefinitionsTests` 逐字符比对防漂移） | 覆盖于 `EditorToolDefinitionsTests` |
 | `docs/practice/w1-05-ask.ps1` / `.sh` | 练习脚本 | — | — | W1-05 手动 curl 测试（不参与 Unity 编译） | — |
 | `docs/practice/W1-04-review-sample.cs` | 练习素材 | — | — | W1-04 审查练习用坏代码（不参与编译） | — |
 
-> 行数为 2026-12-31 统计；脚本改动后可在更新本文档时顺手更新数字（或删掉行数列，避免过期）。
+> 行数为 2027-01-01 统计；脚本改动后可在更新本文档时顺手更新数字（或删掉行数列，避免过期）。
 
 ### 7.2 `LLMClient.cs`（核心请求客户端）
 
@@ -1556,10 +1618,11 @@ CopyIssue(index, issue)
 
 | 方法 | 可见性 | 说明 |
 |---|---|---|
-| `SendChatAsync(string prompt, CancellationToken, string systemPrompt = null, string toolsJson = null)` | public async | 主入口（非流式）：参数/配置/预取消检查 → 拼请求体（可带 system；W5-03 可带 `toolsJson`）→ 打日志 → 重试循环 → 返回带 `Attempts` 的 `LLMResult`（含 `ToolCalls`） |
-| `SendChatWithMessagesAsync(string messagesJson, CancellationToken, string toolsJson = null, int maxTokens = 0)` | public async | W5-04：用完整 messages JSON 数组（`ToolConversation.ToMessagesJson()` 生成）发起非流式请求；`messagesJson` 空抛 `ArgumentException`、`maxTokens < 0` 抛 `ArgumentOutOfRangeException`；W6-01：`maxTokens == 0`（默认）时用客户端的 `_defaultMaxTokens`；`toolsJson` 传入时继续附带工具定义，null / 空白时不发 tools（强制总结轮）；请求日志 `POST {url}（多轮消息，temperature=…，max_tokens=…，超时=…s，已附带工具定义（N 字符）| ，不带 tools（总结轮））`；重试 / 取消 / 解析与 `SendChatAsync` 共用 `SendRequestWithRetryAsync` |
+| `SendChatAsync(string prompt, CancellationToken, string systemPrompt = null, string toolsJson = null)` | public async | 主入口（非流式）：参数/配置/预取消检查 → 拼请求体（可带 system；W5-03 可带 `toolsJson`）→ 打日志 → 重试循环 → 返回带 `Attempts` 的 `LLMResult`（含 `ToolCalls`）；W6-02：`Stopwatch` 测量总耗时写入 `DurationMilliseconds` |
+| `SendChatWithMessagesAsync(string messagesJson, CancellationToken, string toolsJson = null, int maxTokens = 0)` | public async | W5-04：用完整 messages JSON 数组（`ToolConversation.ToMessagesJson()` 生成）发起非流式请求；`messagesJson` 空抛 `ArgumentException`、`maxTokens < 0` 抛 `ArgumentOutOfRangeException`；W6-01：`maxTokens == 0`（默认）时用客户端的 `_defaultMaxTokens`；`toolsJson` 传入时继续附带工具定义，null / 空白时不发 tools（强制总结轮）；请求日志 `POST {url}（多轮消息，temperature=…，max_tokens=…，超时=…s，已附带工具定义（N 字符）| ，不带 tools（总结轮））`；重试 / 取消 / 解析与 `SendChatAsync` 共用 `SendRequestWithRetryAsync`；W6-02：`Stopwatch` 测量总耗时写入 `DurationMilliseconds` |
 | `SendRequestWithRetryAsync(url, requestJson, token)` | private async | W5-04：`SendChatAsync` 与 `SendChatWithMessagesAsync` 共用的重试循环（按 `IsRetryable` 退避、取消即返回 `Cancelled`、失败不抛异常） |
-| `SendChatStreamAsync(string prompt, Action<string> onDelta, CancellationToken, string systemPrompt = null, int maxTokens = 0)` | public async | W3-01 流式主入口：`stream:true` 请求体（W3-03 可带 system；W5-01 可传 `maxTokens`，W6-01 起默认 0 = 用客户端 `_defaultMaxTokens`，< 0 抛 `ArgumentOutOfRangeException`）；包装 `onDelta` 记录 `anyDeltaDelivered`；重试循环（**已输出过内容后不再重试**）；返回最终 `LLMResult`（`Content` 为完整文本，`FinishReason` 回填自 SSE `finish_reason`）；请求日志第一行含 `FormatRequestParamsLog`，成功日志标注 `finish_reason=…` |
+| `SendChatStreamAsync(string prompt, Action<string> onDelta, CancellationToken, string systemPrompt = null, int maxTokens = 0)` | public async | W3-01 流式主入口：`stream:true` 请求体（W3-03 可带 system；W5-01 可传 `maxTokens`，W6-01 起默认 0 = 用客户端 `_defaultMaxTokens`，< 0 抛 `ArgumentOutOfRangeException`）；包装 `onDelta` 记录 `anyDeltaDelivered`；重试循环（**已输出过内容后不再重试**）；返回最终 `LLMResult`（`Content` 为完整文本，`FinishReason` 回填自 SSE `finish_reason`）；请求日志第一行含 `FormatRequestParamsLog`，成功日志标注 `finish_reason=…`；W6-02：`Stopwatch` 测量总耗时（含重试）写入 `DurationMilliseconds`，重试循环在 `SendChatStreamWithRetryAsync` |
+| `SendChatStreamWithRetryAsync(url, requestJson, onDelta, token)` | private async | W6-02：从 `SendChatStreamAsync` 抽出的流式重试循环（仅尚未输出任何内容前失败才重试；已输出后直接返回失败），让外层公开入口只统计一次耗时；请求体 / 解析 / 错误分类未改 |
 | `SendStreamOnceAsync(url, json, onDelta, token)` | private async | 单次流式请求：`SseDownloadHandler` + `timeout = 0`；逐帧 `DispatchStreamEvents` → 检测新字节 → 取消 / 空闲超时 → `Abort()` / `await Task.Yield()`；取消时 `Abort()` 后打取消日志；最后 `HandleStreamResponse` |
 | `DispatchStreamEvents(handler, onDelta, content, ref deltaCount)` | private static | 取出队列事件；把同帧多个 `Delta` 合并成一次 `onDelta`，同时累加 `content` 与 `deltaCount` |
 | `FormatStreamCancelLog(deltaCount, contentLength, elapsedSeconds)` | private static | W3-02：流式取消日志（已收增量块 / 字符数 / 是否已中止 / 发起后耗时） |
@@ -1605,6 +1668,7 @@ CopyIssue(index, issue)
 - `tools` 与 `tool_calls`（W5-03）：`toolsJson` 只加在非流式 `SendChatAsync`（流式 `SendChatStreamAsync` 暂不支持 `tool_calls` 增量）；`BuildRequestBody` 空白 tools 必须与旧请求体逐字节一致（测试锁定），改字段拼接顺序时同步 `LLMClientTests` 的精确断言；请求 DTO（`ChatMessage`）与响应 DTO（`ResponseMessage`）不要合并，否则请求体会多出 `tool_calls: null`；Tool Calling 响应 `content` 为空、`finish_reason = "tool_calls"` 也是成功，成功判定不能依赖 `content` 非空；`arguments` 是 JSON 字符串，W5-04 解析参数时需二次解析。
 - 多轮工具对话（W5-04）：`SendChatWithMessagesAsync` 的 `messagesJson` 由 `ToolConversation.ToMessagesJson()` 生成，**不要在 `LLMClient` 里再解析或重排 messages**（顺序与 `tool_call_id` 配对是 `ToolConversation` 的职责）；`toolsJson` 传 null / 空白用于「强制总结轮」——此时请求体不带 `tools` 与 `tool_choice`；`SendChatAsync` 与 `SendChatWithMessagesAsync` 共用 `SendRequestWithRetryAsync`，改重试 / 取消 / 超时逻辑只改这一处；`BuildMessagesRequestBody` 字段顺序与旧请求体一致（`model` / `messages` / `stream` / `max_tokens` / 可选 `temperature` / 可选 `tools` / `tool_choice`），改顺序时同步 `LLMClientTests.BuildMessagesRequestBody_*` 精确断言。
 - 请求参数（W6-01）：`temperature` 走 `BuildRequestBody` / `BuildMessagesRequestBody` 的可选参数追加，**不进 `ChatRequestBody` DTO**（否则 `JsonUtility` 会输出 `"temperature":0` 破坏「null 时旧请求体逐字节一致」）；温度数字必须用 `FormatTemperature`（不变文化），不要用字符串插值直接拼 `double`；`maxTokens` 默认值 0 表示「用客户端 `_defaultMaxTokens`」（`_defaultMaxTokens` 由 `LLMRequestSettings.CreateClient` 从设置传入），不要再把默认值写回 `DefaultMaxTokens` 字面量；三条请求日志第一行必须保留 `FormatRequestParamsLog`（验收靠首行就能读到生效参数，不用展开长请求体）。
+- 请求耗时与用量（W6-02）：耗时只在公开 `Send*` 入口用 `Stopwatch` 测一次（`WithDuration`），**不要**在重试循环内部测，也不要改回在 `SendRequestWithRetryAsync` 里算（流式重试循环已抽到 `SendChatStreamWithRetryAsync`）；`WithAttempts` 必须保留 `DurationMilliseconds`（测试锁定）；用量记录 / 摘要 / 日志全部只读统计字段，**任何时候不要把 `Authorization` / API Key 传进 `RequestUsageRecord` 或日志**；日志文件写 `{项目根}/Logs/ai-assistant-requests.jsonl`（已 gitignore，不要移进仓库目录）。
 
 ### 7.3 `LLMConfig.cs`（配置与 Key 安全）
 
@@ -1673,7 +1737,7 @@ CopyIssue(index, issue)
 
 **`ErrorKind` 枚举**：`None`、`ConfigError`、`NetworkError`、`Timeout`、`HttpError`、`AuthError`、`InsufficientBalance`、`RateLimited`、`ServerError`、`ParseError`、`Cancelled`。
 
-**属性**：`IsSuccess`、`Kind`、`Content`、`ErrorMessage`、`StatusCode`、`RawBody`、`FinishReason`（W5-01：`stop` / `length` 等；失败时为空串）、`ToolCalls`（W5-03：`IReadOnlyList<ToolCall>`，模型返回的工具调用，未返回为空集合、永不为 null）、`HasToolCalls`（`ToolCalls.Count > 0`）、`PromptTokens`、`CompletionTokens`、`TotalTokens`、`Attempts`。
+**属性**：`IsSuccess`、`Kind`、`Content`、`ErrorMessage`、`StatusCode`、`RawBody`、`FinishReason`（W5-01：`stop` / `length` 等；失败时为空串）、`ToolCalls`（W5-03：`IReadOnlyList<ToolCall>`，模型返回的工具调用，未返回为空集合、永不为 null）、`HasToolCalls`（`ToolCalls.Count > 0`）、`PromptTokens`、`CompletionTokens`、`TotalTokens`、`Attempts`、`DurationMilliseconds`（W6-02：`Send*` 总耗时毫秒，含重试与退避；未测量为 0）。
 
 **方法**：
 
@@ -1682,7 +1746,8 @@ CopyIssue(index, issue)
 | `Success(content, promptTokens, completionTokens, totalTokens, rawBody, attempts = 1, finishReason = null, toolCalls = null)` | 工厂：成功结果（`FinishReason` 空则存空串；W5-03 `toolCalls` 为 null 时存空数组） |
 | `Failure(kind, errorMessage, statusCode = 0, rawBody = null, attempts = 1)` | 工厂：失败结果（`ErrorMessage` 空则填「未知错误」；`ToolCalls` 为空数组） |
 | `IsRetryable(ErrorKind)` | 仅 `Timeout`、`NetworkError`、`RateLimited`、`ServerError` 返回 true |
-| `WithAttempts(int)`（internal） | 复制一份并更新 `Attempts`，保持对象对外只读（保留 `FinishReason` 与 `ToolCalls`） |
+| `WithAttempts(int)`（internal） | 复制一份并更新 `Attempts`，保持对象对外只读（保留 `FinishReason`、`ToolCalls` 与 `DurationMilliseconds`（W6-02）） |
+| `WithDuration(long)`（internal，W6-02） | 复制一份并更新 `DurationMilliseconds`（负数按 0），其余字段不变 |
 
 **维护注意**：新增 `ErrorKind` 时同步 `IsRetryable` 与 `LLMClient` 的分类 / 文案 / 测试。
 
@@ -1739,6 +1804,7 @@ CopyIssue(index, issue)
 | `_headerStatusKind` | `HeaderStatusKind` | W6-01：窗口顶部状态条当前状态（`Ready` / `Busy` / `Error`，默认 `Ready`），由五条请求链路开始 / 结束 / 失败时切换 |
 | `_headerStatusDetail` | `string` | W6-01：状态条附加说明（`Busy` 时为操作名「发送 / 审查 / 生成脚本 / 工具选择 / AI 操作」；`Error` 时为失败原因） |
 | `_headerConfigSummary` | `string` | W6-01：顶部参数摘要行（模型 · 温度 · 最大 token · 超时）；只在 `OnEnable` / `OnFocus` 由 `RefreshHeaderSummary()` 刷新，避免 `OnGUI` 每帧读配置 / 文件 |
+| `_lastUsageSummary` | `string` | W6-02：最近一次请求的用量摘要（`RequestUsageLog.FormatSummary`），显示在窗口底部「请求用量与费用估算」区；空串表示尚无请求 |
 | `_outputSegments` | `List<CodeBlockParser.OutputSegment>` | W3-05：输出区分段缓存（普通文本段 / 代码块段）；`OnEnable`、每次 `AppendOutput` 后重新 `Parse`，`Clear` 清空 |
 | `_codeStyle` | `GUIStyle` | W3-05：等宽代码样式（首次绘制时创建并缓存；字号 12、`wordWrap = true`、`richText = false`、按深浅主题设文字色） |
 | `_monospaceFont`（static） | `Font` | W3-05：进程级缓存的系统等宽字体（Consolas / Cascadia Mono / Menlo / Monaco / DejaVu Sans Mono / Courier New） |
@@ -1764,7 +1830,7 @@ CopyIssue(index, issue)
 | `OnFocus()` / `RefreshHeaderSummary()` | W6-01：窗口重新获得焦点时刷新顶部参数摘要（`LLMConfig.Load()` + `LLMRequestSettings.FormatSummary()` → `当前参数：模型 … · 温度 … · 最大 … tokens · 超时 …s（在「设置…」中修改，下一次请求立即生效）`；配置不可用时显示原因） |
 | `SetHeaderStatus(kind, detail)` / `ResetBusyHeaderStatus()` / `ApplyResultHeaderStatus(result)` | W6-01：切换状态条并 `Repaint()`；`ResetBusyHeaderStatus` 只在仍为 `Busy` 时恢复 `Ready`（`finally` 兜底）；`ApplyResultHeaderStatus`：成功或 Cancelled → `Ready`，失败 → `Error` + 原因 |
 | `FormatHeaderStatus(kind, detail)` / `GetHeaderStatusMessageType(kind)` | W6-01：internal static 纯函数——`就绪` / `请求中…（操作）` / `出错：原因`（原因为空 → `出错：未知错误`）；消息类型 `Busy` → `Info`、`Error` → `Error`、`Ready` → `None` |
-| `OnGUI()` | 每帧渲染：**整体套 `EditorGUILayout.BeginScrollView(_windowScroll)` 外层纵向滚动**（W5-02）→ 标题与说明（默认折叠）→ 输入区（含字数、System Prompt 开关、附上选中脚本开关与状态提示）→ 审查输入区（W4-01）→ 操作栏 → 工具调用区（W5-03 `DrawToolCallArea`）→ 脚本生成结果区（W5-01 / W5-02 `DrawGenerateResultArea`）→ 审查结果区（W4-03 `DrawReviewResultArea`，含 W4-05 导出按钮行）→ 输出区（W3-05 按 `_outputSegments` 分段绘制 + W5-02 底部提示）→ `EndScrollView()` |
+| `OnGUI()` | 每帧渲染：**整体套 `EditorGUILayout.BeginScrollView(_windowScroll)` 外层纵向滚动**（W5-02）→ 标题与说明（默认折叠）→ 输入区（含字数、System Prompt 开关、附上选中脚本开关与状态提示）→ 审查输入区（W4-01）→ 操作栏 → 工具调用区（W5-03 `DrawToolCallArea`）→ 脚本生成结果区（W5-01 / W5-02 `DrawGenerateResultArea`）→ 审查结果区（W4-03 `DrawReviewResultArea`，含 W4-05 导出按钮行）→ 输出区（W3-05 按 `_outputSegments` 分段绘制 + W5-02 底部提示）→ `EndScrollView()` →（W6-02）`DrawUsageFooter()`（窗口底部固定，不随外层滚动） |
 | `OnDisable()` | 取消 `Selection.selectionChanged` 与 `EditorApplication.update` 订阅（W3-05 的 `OnEditorUpdate`）；窗口关闭时触发 `_requestCts?.Cancel()`，避免回写已销毁窗口 |
 | `OnSelectionChanged()` | W3-04：Project 窗口选中项变化 → `RefreshSelectedScript()` + `Repaint()` |
 | `RefreshSelectedScript()` | W3-04：调用 `ContextPacker.TryReadSelectedScript` 刷新 `_selectedScript` / `_selectionError`；W4-01 追加调用 `RefreshReviewInput()` |
@@ -1774,6 +1840,8 @@ CopyIssue(index, issue)
 | `FormatReviewRequestLog(input, userMessage)` | internal static：W4-02 审查请求前日志 `[AI 助手] 审查请求：{路径}；带行号脚本 X 字符；审查 System Prompt Y 字符；user message Z 字符；整条请求估算约 T tokens。`；null → `[AI 助手] 审查请求：未准备审查输入。` |
 | `FormatReviewResultLog(result)` | internal static：W4-02 审查结果验收日志——成功 `解析成功，共 N 条问题（高 X / 中 Y / 低 Z[ / 未识别严重度 U]）[；字段不全已跳过 M 条][；行号超出范围 R 条（共 L 行）]；原始回复 K 字符。`；降级 `结构化解析失败（原因），已降级为纯文本显示；原始回复 K 字符。`；null → `[AI 助手] 审查结果：未解析。` |
 | `FormatReviewOutputNotice(result)` | internal static：W4-02 输出区摘要——0 条 `[审查结果] 解析成功：未发现问题（模型返回空数组 []）。`；有 N 条 `[审查结果] 解析成功：共 N 条问题（高 X / 中 Y / 低 Z…）；结果已显示在「审查结果」列表（按严重度排序），点击条目可定位到脚本行。`；降级 `[降级显示] 结构化解析失败（原因），已按纯文本保留上面的原始回复；请查看原文或重试。` |
+| `RecordRequestUsage(scenario, model, result, requestText, completionText)` | W6-02：private——`RequestUsageRecord.Create` → 更新 `_lastUsageSummary` → `RequestUsageWriter.TryAppend(Application.dataPath, record, out logPath, out writeError)` → 打 `[AI 助手] 请求用量：…`（写日志失败改 `Debug.LogWarning`）；`result == null` 直接返回 |
+| `DrawUsageFooter()` | W6-02：private——窗口底部「请求用量与费用估算」HelpBox（标题 + `_lastUsageSummary`（空时 `RequestUsageLog.EmptySummary`）+ `RequestUsageWriter.HintText`），在 `OnGUI` 外层滚动 `EndScrollView()` 之后调用，始终可见 |
 | `DrawHeader()` / `DrawInputArea()` / `DrawActionBar()` / `DrawOutputArea()` | 各区块绘制；W6-01 起 `DrawHeader` 在「向大模型提问」标题后显示状态条 `HelpBox(FormatHeaderStatus(...), GetHeaderStatusMessageType(...))` 与参数摘要 Label；W5-02 起 `DrawHeader` 顶部先显示一行流程提示「输入需求 → 点「生成脚本」→ 在「脚本生成」区点「保存到 Assets/Editor/Generated」→ 弹确认框 → 保存并刷新编译。」（W5-03 追加第二行工具选择流程提示），长使用说明放在默认收起的 `Foldout`（`_showHeaderHelp`）里；输入区含字数、「使用 System Prompt」开关、「附上选中的 .cs 脚本」开关（请求中禁用），开关打开时调用 `DrawContextStatus()`；操作栏为「设置…」+「审查选中脚本」（请求中禁用）+「生成脚本」（W5-01，请求中禁用）+ 主按钮（发送 / 停止 / 正在停止…）+「清空」；W3-05 输出区按 `_outputSegments` 分段：普通文本用 `wordWrappedLabel`（`Trim('\n')`），代码块调 `DrawCodeBlock`，空输出显示「（尚无输出）」；W5-02 起输出区滚动视图高度固定为 `Mathf.Clamp(position.height * 0.45f, 240f, 520f)`（不再用 `ExpandHeight`），有输出时末尾追加 `FormatOutputBottomMarker(_outputText)` 提示 |
 | `DrawReviewInputArea()` | W4-01：审查输入区——有 `_reviewInput` 时 HelpBox 显示 `FormatSummary`（超预算用 Warning）+ Foldout「预览带行号文本（前 10 行）」（展开显示 `BuildPreview`）；选不中时黄色 HelpBox `审查输入：{_reviewError}` |
 | `DrawReviewResultArea()` | W4-03：审查结果区——五种状态（尚无结果 / 审查中 / 降级 / 0 条 / N 条）；有结果时标题 + `helpBox` 内默认样式 `ScrollView`（高度 `Clamp(N*84+8, 100, 260)`）逐条 `DrawReviewIssueItem`，下方显示 `_lastLocateStatus`（若有）；W4-05 起有 N 条时再调用 `DrawReviewExportBar()` |
@@ -1839,8 +1907,9 @@ CopyIssue(index, issue)
 - 工具选择（W5-03）：输入框写指令（如「把 Cube 改名」）→ 点「工具调用」区「仅测试选择」→ 非流式请求附带 4 个工具 Schema 与 `EditorToolDefinitions.SystemPrompt` → 区域显示模型返回的 tool call（`1. rename_objects` + 参数 JSON），状态行显示 `模型选择了 N 个工具调用（W5-03 仅展示，不执行）：…`，Console 打 `[工具选择] 模型返回 …`；**不执行任何场景操作**；没有返回 tool call 时状态行与输出区提示 `finish_reason` 并把模型原始回复追加到输出区；输入框为空只提示不发请求；请求中「仅测试选择」禁用、主按钮变「停止」；新一次工具选择与「清空」清掉旧结果与状态。
 - 工具执行（W5-04）：输入框写指令（如「给所有 Cube 加 Prop_ 前缀并标记 static」）→ 点「执行 AI 操作」→ 每轮模型返回 tool_calls 时先弹确认框（标题 `确认执行 AI 操作`，列出 `1. 工具名` 与参数 JSON，提示会改场景且可 Ctrl+Z 撤销）→ 点「执行」后 `ToolExecutor` 改场景（每次调用一个 Undo 组），工具区每条调用下方显示 `✓ / ✗` 结果行，输出区显示 `[模型第 R 轮]` / `[执行 #n]` / `[AI 总结]`，状态行最终显示 `AI 操作完成：共 R 轮模型请求，执行 N 个工具调用（可 Ctrl+Z 撤销）。`；确认框点「取消」→ 状态 `已取消执行：未对场景做任何修改。`，场景不变；任务未完成时模型会继续请求工具（最多 3 轮），到上限后不带 tools 强制总结；请求中两个工具按钮禁用、主按钮变「停止」，停止后保留已执行改动（可 Ctrl+Z 撤销）；新一次执行与「清空」清掉旧结果与状态。
 - 请求参数与状态条（W6-01）：窗口顶部始终显示状态条与当前参数行；五条请求链路开始时状态条变蓝 `请求中…（发送 / 审查 / 生成脚本 / 工具选择 / AI 操作）`，成功或用户停止回到 `就绪`，配置无效 / 请求失败 / 未预期异常变红 `出错：原因`；在设置页改温度 / 最大 token / 超时并点「应用请求参数」后切回窗口，参数行立即更新（不重启不重编译），下一次请求按新参数发出；发送 / 审查 / 工具选择 / AI 操作默认 `max_tokens` 用设置值，生成脚本用 `max(设置值, 4096)`。
+- 请求用量与费用估算（W6-02）：每次请求（对话 / 审查 / 生成脚本 / 工具选择 / AI 操作的每一轮与总结轮）结束后，窗口底部「请求用量与费用估算」区显示 `最近一次请求：场景 · 模型 … · 耗时 X.XXs · 输入 … / 输出 … / 合计 … tokens（服务端 usage | 按字符粗估） · 费用约 ¥0.00xx`（失败显示 `失败（错误类别）`、不显示费用），Console 打印同一摘要 + `已追加到请求日志 …Logs/ai-assistant-requests.jsonl`；日志文件每行一条 JSON（`time` / `scenario` / `model` / token / `tokensEstimated` / `durationMs` / `attempts` / `success` / `errorKind` / `costCny`），**不含 API Key 与请求头**；日志写失败只打 Warning，不影响请求结果；新一次请求覆盖底部摘要，历史看 jsonl 文件。
 
-**维护注意**：W6-01 起所有请求一律经 `LLMRequestSettings.CreateClient(config)` 创建客户端（不要在窗口里 `new LLMClient(config)`），否则设置页参数不生效；新增请求链路时同步接入状态条三件套（开始 `SetHeaderStatus(Busy, 操作名)` → 结果 `ApplyResultHeaderStatus` → `finally ResetBusyHeaderStatus()`）；参数行只在 `OnEnable` / `OnFocus` 刷新（不要在 `OnGUI` 每帧读配置 / 文件）；改状态条文案或类型映射时同步 `AIAssistantWindowTests.FormatHeaderStatus_*`。不要在 `OnGUI` 中直接创建/发送请求或做重计算；读脚本只经 `ContextPacker.TryReadSelectedScript`（失败返回原因、不抛异常），不要在窗口里直接 `File.ReadAllText`；`Selection.selectionChanged` 与 `EditorApplication.update` 必须在 `OnDisable` 取消订阅，避免窗口销毁后回调空引用；新增按钮时同步更新 `GetPrimaryButtonState`、禁用条件与 `finally` 状态恢复路径；改停止/取消文案时同步 `AIAssistantWindowTests`；改 System Prompt 开关文案 / 默认值时同步 `EditorPrefs` 键与 `docs/practice/W3-03-system-prompt-compare.md`；改上下文提示 / 日志文案时同步 `ContextPackerTests`、`AIAssistantWindowTests` 与 `docs/practice/W3-04-context-pack-notes.md`；围栏解析 / 语言名 / 标题 / 统计文案改动同步 `CodeBlockParserTests` 与 `docs/practice/W3-05-code-block-notes.md`；**外层已有 Output ScrollView 时不要在 `DrawCodeBlock` 里再嵌套自定义样式的 ScrollView**（DarkSkin 滚动条样式参数传错会每帧刷 `horizontalscrollbardownbutton` 警告）；复制用 `block.Content` 原文，不要改成折行 / Tab 替换后的 `displayCode`；改审查输入文案 / 行号格式 / 日志时同步 `ScriptReviewInputTests` 与 `docs/practice/W4-01-review-input-notes.md`；审查 Prompt 文案（审查项 / 硬约束 / Schema / 样例）改动同步 `ReviewPromptTests` 与 `docs/practice/W4-02-review-prompt-notes.md`；解析器容错规则、severity 别名、日志 / 输出区提示文案改动同步 `ReviewResultParserTests`、`AIAssistantWindowTests` 与 `docs/practice/W4-02-review-prompt-notes.md`；审查请求**不要**接入窗口「使用 System Prompt」开关（三节 Markdown 与 JSON 数组冲突）；降级路径必须保留 `result.Content` 原文、不得清空输出区；定位 / 复制文案与行号钳制规则改动同步 `ReviewIssueLocatorTests` 与 `docs/practice/W4-03-review-list-notes.md`；问题列表区不要每帧重排（用 `_sortedReviewIssues` 缓存）、不要传自定义滚动条样式（沿用 W3-05 教训）；问题卡片不要开 `richText`（模型输出的 `List<Vector3>` 尖括号会被当富文本标签解析）；定位必须用 `_lastReviewedInput` 快照而非当前选中项；定位 / 复制失败不得抛异常，至少保留位置兜底；报告内容拼装 / 表格转义 / 修复前后对比文案改动同步 `ReviewReportBuilderTests` 与 `docs/practice/W4-05-export-report-notes.md`；写文件只经 `ReviewReportWriter.TryExport`（路径由窗口传 `GetProjectRoot()`），不要在窗口直接 `File.WriteAllText`；导出按钮行只在解析成功且 N > 0 时显示（降级 / 0 条没有可导出内容）；报告导出写到项目根目录而不是 `Assets/`，避免被 Unity 导入；导出模型名取 `_lastReviewModel`（本次审查配置），不要读响应里的 `model`；新增导出状态 / 日志文案时同步 `ReviewReportBuilderTests`；生成 Prompt 措辞（硬约束 / 安全底线 / 输出格式）与 `GeneratedFolder` / `CodeFence` / `MaxTokens` 改动同步 `ScriptGenerationPromptTests` 与 `docs/practice/W5-01-gen-script-notes.md`；解析规则（代码提取优先级、类名、`BuildSavePath`、五项检查、占位符正则、截断 / 括号配平原因）与全部文案改动同步 `GeneratedScriptParserTests`；生成请求**必须**传 `ScriptGenerationPrompt.MaxTokens`（不要回落到默认 1024，长脚本会被截断）并把 `FinishReason == "length"` 作为截断传入 `Parse`；生成成功后 `_lastGeneratedScript` 只存解析结果，不要在窗口里直接读写 `Assets/Editor/Generated/` 以外的文件（W5-01 不落盘）；代码预览与输出区代码块都要**逐行绘制**，不要改回「整段文字 + 固定估算高度」（窄窗口 / 中文折行会裁掉末尾）；`HasExistingGeneratedFile` 只读不写；生成脚本不接入窗口「使用 System Prompt」开关（用 `ScriptGenerationPrompt.System`）。保存相关（W5-02）：写盘只经 `GeneratedScriptWriter`（`InspectTarget` → `EditorUtility.DisplayDialog` → `TrySave` → 成功后 `AssetDatabase.Refresh()`），不要在窗口里直接 `File.WriteAllText` 或绕过护栏；`TrySave` 的 `overwriteExisting` 只有用户确认后才传 `exists`，不要默认传 true；保存后**不要**调用任何生成脚本的方法 / 菜单，只刷新编译；改确认框 / 保存 / 取消 / 拒绝 / 失败文案同步 `GeneratedScriptWriterTests` 与 `docs/practice/W5-02-save-guard-notes.md`；`OnGUI` 外层滚动与输出区固定高度不要改回 `ExpandHeight(true)`（内容超窗会被压扁）；顶部使用说明保持默认折叠，避免再次把「脚本生成」区挤出可见范围；`FormatOutputBottomMarker` 文案与计数口径同步 `AIAssistantWindowTests`；工具选择区（W5-03）**只展示不执行**，不要在 `SelectToolAsync` 里加任何场景修改；工具选择走非流式 `SendChatAsync`（流式不支持 `tool_calls` 增量）；工具定义改动同步 `EditorToolDefinitionsTests` 并重新导出仓库根 `tools.json`（单测逐字符比对，改代码不导出会失败）；`ToolCall` 文案改动同步 `ToolCallTests`；窗口不解析 `arguments` JSON（委托 `ToolInvocation`）；工具执行（W5-04）**每轮 tool_calls 必须先弹 `EditorUtility.DisplayDialog` 确认**，确认后才调 `ToolExecutor.Execute`，不要在窗口里直接改 `GameObject` / `Transform`；`arguments` 由 `ToolInvocation` 校验、结果 JSON 由 `ToolExecutionResult.ToToolMessageContent` 生成、messages 由 `ToolConversation` 拼接，窗口只做流程编排；改 `ToolAgentPrompt` / `ToolExecutionResult` / `ToolConversation` 文案时同步 `ToolConversationTests` / `ToolExecutionResultTests`；`MaxToolRounds` 改动同步 `ToolAgentPrompt` 注释与 `docs/practice/W5-04-tool-executor-notes.md`；工具执行取消确认框即终止整个流程（不继续后续轮次），停止时保留已执行改动并提示可 Ctrl+Z 撤销。
+**维护注意**：W6-01 起所有请求一律经 `LLMRequestSettings.CreateClient(config)` 创建客户端（不要在窗口里 `new LLMClient(config)`），否则设置页参数不生效；新增请求链路时同步接入状态条三件套（开始 `SetHeaderStatus(Busy, 操作名)` → 结果 `ApplyResultHeaderStatus` → `finally ResetBusyHeaderStatus()`）；参数行只在 `OnEnable` / `OnFocus` 刷新（不要在 `OnGUI` 每帧读配置 / 文件）；改状态条文案或类型映射时同步 `AIAssistantWindowTests.FormatHeaderStatus_*`。W6-02 起每条请求拿到 `result` 后、更新状态条前调用 `RecordRequestUsage(场景, config.Model, result, 请求文本, result.Content)`（新增请求链路时别漏，AI 操作每轮与强制总结轮各记一条）；底部用量区放外层滚动之外（不要塞进 `ScrollView`）；改摘要 / 日志文案同步 `RequestUsageLogTests`；不要把 Key / 请求头放进 `RequestUsageRecord` 或日志。不要在 `OnGUI` 中直接创建/发送请求或做重计算；读脚本只经 `ContextPacker.TryReadSelectedScript`（失败返回原因、不抛异常），不要在窗口里直接 `File.ReadAllText`；`Selection.selectionChanged` 与 `EditorApplication.update` 必须在 `OnDisable` 取消订阅，避免窗口销毁后回调空引用；新增按钮时同步更新 `GetPrimaryButtonState`、禁用条件与 `finally` 状态恢复路径；改停止/取消文案时同步 `AIAssistantWindowTests`；改 System Prompt 开关文案 / 默认值时同步 `EditorPrefs` 键与 `docs/practice/W3-03-system-prompt-compare.md`；改上下文提示 / 日志文案时同步 `ContextPackerTests`、`AIAssistantWindowTests` 与 `docs/practice/W3-04-context-pack-notes.md`；围栏解析 / 语言名 / 标题 / 统计文案改动同步 `CodeBlockParserTests` 与 `docs/practice/W3-05-code-block-notes.md`；**外层已有 Output ScrollView 时不要在 `DrawCodeBlock` 里再嵌套自定义样式的 ScrollView**（DarkSkin 滚动条样式参数传错会每帧刷 `horizontalscrollbardownbutton` 警告）；复制用 `block.Content` 原文，不要改成折行 / Tab 替换后的 `displayCode`；改审查输入文案 / 行号格式 / 日志时同步 `ScriptReviewInputTests` 与 `docs/practice/W4-01-review-input-notes.md`；审查 Prompt 文案（审查项 / 硬约束 / Schema / 样例）改动同步 `ReviewPromptTests` 与 `docs/practice/W4-02-review-prompt-notes.md`；解析器容错规则、severity 别名、日志 / 输出区提示文案改动同步 `ReviewResultParserTests`、`AIAssistantWindowTests` 与 `docs/practice/W4-02-review-prompt-notes.md`；审查请求**不要**接入窗口「使用 System Prompt」开关（三节 Markdown 与 JSON 数组冲突）；降级路径必须保留 `result.Content` 原文、不得清空输出区；定位 / 复制文案与行号钳制规则改动同步 `ReviewIssueLocatorTests` 与 `docs/practice/W4-03-review-list-notes.md`；问题列表区不要每帧重排（用 `_sortedReviewIssues` 缓存）、不要传自定义滚动条样式（沿用 W3-05 教训）；问题卡片不要开 `richText`（模型输出的 `List<Vector3>` 尖括号会被当富文本标签解析）；定位必须用 `_lastReviewedInput` 快照而非当前选中项；定位 / 复制失败不得抛异常，至少保留位置兜底；报告内容拼装 / 表格转义 / 修复前后对比文案改动同步 `ReviewReportBuilderTests` 与 `docs/practice/W4-05-export-report-notes.md`；写文件只经 `ReviewReportWriter.TryExport`（路径由窗口传 `GetProjectRoot()`），不要在窗口直接 `File.WriteAllText`；导出按钮行只在解析成功且 N > 0 时显示（降级 / 0 条没有可导出内容）；报告导出写到项目根目录而不是 `Assets/`，避免被 Unity 导入；导出模型名取 `_lastReviewModel`（本次审查配置），不要读响应里的 `model`；新增导出状态 / 日志文案时同步 `ReviewReportBuilderTests`；生成 Prompt 措辞（硬约束 / 安全底线 / 输出格式）与 `GeneratedFolder` / `CodeFence` / `MaxTokens` 改动同步 `ScriptGenerationPromptTests` 与 `docs/practice/W5-01-gen-script-notes.md`；解析规则（代码提取优先级、类名、`BuildSavePath`、五项检查、占位符正则、截断 / 括号配平原因）与全部文案改动同步 `GeneratedScriptParserTests`；生成请求**必须**传 `ScriptGenerationPrompt.MaxTokens`（不要回落到默认 1024，长脚本会被截断）并把 `FinishReason == "length"` 作为截断传入 `Parse`；生成成功后 `_lastGeneratedScript` 只存解析结果，不要在窗口里直接读写 `Assets/Editor/Generated/` 以外的文件（W5-01 不落盘）；代码预览与输出区代码块都要**逐行绘制**，不要改回「整段文字 + 固定估算高度」（窄窗口 / 中文折行会裁掉末尾）；`HasExistingGeneratedFile` 只读不写；生成脚本不接入窗口「使用 System Prompt」开关（用 `ScriptGenerationPrompt.System`）。保存相关（W5-02）：写盘只经 `GeneratedScriptWriter`（`InspectTarget` → `EditorUtility.DisplayDialog` → `TrySave` → 成功后 `AssetDatabase.Refresh()`），不要在窗口里直接 `File.WriteAllText` 或绕过护栏；`TrySave` 的 `overwriteExisting` 只有用户确认后才传 `exists`，不要默认传 true；保存后**不要**调用任何生成脚本的方法 / 菜单，只刷新编译；改确认框 / 保存 / 取消 / 拒绝 / 失败文案同步 `GeneratedScriptWriterTests` 与 `docs/practice/W5-02-save-guard-notes.md`；`OnGUI` 外层滚动与输出区固定高度不要改回 `ExpandHeight(true)`（内容超窗会被压扁）；顶部使用说明保持默认折叠，避免再次把「脚本生成」区挤出可见范围；`FormatOutputBottomMarker` 文案与计数口径同步 `AIAssistantWindowTests`；工具选择区（W5-03）**只展示不执行**，不要在 `SelectToolAsync` 里加任何场景修改；工具选择走非流式 `SendChatAsync`（流式不支持 `tool_calls` 增量）；工具定义改动同步 `EditorToolDefinitionsTests` 并重新导出仓库根 `tools.json`（单测逐字符比对，改代码不导出会失败）；`ToolCall` 文案改动同步 `ToolCallTests`；窗口不解析 `arguments` JSON（委托 `ToolInvocation`）；工具执行（W5-04）**每轮 tool_calls 必须先弹 `EditorUtility.DisplayDialog` 确认**，确认后才调 `ToolExecutor.Execute`，不要在窗口里直接改 `GameObject` / `Transform`；`arguments` 由 `ToolInvocation` 校验、结果 JSON 由 `ToolExecutionResult.ToToolMessageContent` 生成、messages 由 `ToolConversation` 拼接，窗口只做流程编排；改 `ToolAgentPrompt` / `ToolExecutionResult` / `ToolConversation` 文案时同步 `ToolConversationTests` / `ToolExecutionResultTests`；`MaxToolRounds` 改动同步 `ToolAgentPrompt` 注释与 `docs/practice/W5-04-tool-executor-notes.md`；工具执行取消确认框即终止整个流程（不继续后续轮次），停止时保留已执行改动并提示可 Ctrl+Z 撤销。
 
 ### 7.6 `AIAssistantSettingsWindow.cs`（设置窗口）
 
@@ -1879,7 +1948,7 @@ CopyIssue(index, issue)
 
 | 文件 | 测试数 | 覆盖内容 | 典型断言 / 注意点 |
 |---|---|---|---|
-| `LLMClientTests.cs` | 40 | `BuildRequestBody` 精确 JSON（`stream:false` / `stream:true` / 带 system / 空白 system）；W5-03：带 tools 追加 `tools` + `tool_choice`、空白 tools 与旧请求体一致、system + tools 顺序、stream + tools；W5-04：`BuildMessagesRequestBody` 无 tools 字段顺序、带 tools 追加 `tools` + `tool_choice`、空白 tools 忽略、model 名转义、`messagesJson` 原样保留（含 tool 消息）；W6-01：带 / 不带 `temperature` 的流式与多轮请求体（null 时与旧请求体逐字节一致）、`temperature` 在 `max_tokens` 之后 / `tools` 之前、`FormatTemperature`（0.7 / 1 / 0.35 / 2）、`FormatRequestParamsLog`（带 / 不带温度）、构造校验（温度越界 / NaN、`defaultMaxTokens` ≤ 0）；`ParseResponse` 正常 / 非法 JSON / 缺 `choices` / 空 body / 单 / 多 / 残缺 `tool_calls` / 同时有 content / 无 tool_calls 返回空；`WithAttempts` 保留 `ToolCalls`；`TryExtractErrorMessage` 正常与 HTML 体 | 请求体字段顺序与 `stream`、`max_tokens:1024` 固定；带 System Prompt 时 system 必须排在 user 前（精确 JSON 断言）；空白 systemPrompt 必须回退为只有 user；空白 tools 必须与旧请求体逐字节一致；空 body 会触发 `JsonUtility` 的 `ArgumentException`，必须归为 `ParseError`；W6-01 起 `temperature` 为 null 时旧请求体逐字节不变，改字段拼接顺序时同步精确断言 |
+| `LLMClientTests.cs` | 42 | `BuildRequestBody` 精确 JSON（`stream:false` / `stream:true` / 带 system / 空白 system）；W5-03：带 tools 追加 `tools` + `tool_choice`、空白 tools 与旧请求体一致、system + tools 顺序、stream + tools；W5-04：`BuildMessagesRequestBody` 无 tools 字段顺序、带 tools 追加 `tools` + `tool_choice`、空白 tools 忽略、model 名转义、`messagesJson` 原样保留（含 tool 消息）；W6-01：带 / 不带 `temperature` 的流式与多轮请求体（null 时与旧请求体逐字节一致）、`temperature` 在 `max_tokens` 之后 / `tools` 之前、`FormatTemperature`（0.7 / 1 / 0.35 / 2）、`FormatRequestParamsLog`（带 / 不带温度）、构造校验（温度越界 / NaN、`defaultMaxTokens` ≤ 0）；`ParseResponse` 正常 / 非法 JSON / 缺 `choices` / 空 body / 单 / 多 / 残缺 `tool_calls` / 同时有 content / 无 tool_calls 返回空；`WithAttempts` 保留 `ToolCalls`；`TryExtractErrorMessage` 正常与 HTML 体 | 请求体字段顺序与 `stream`、`max_tokens:1024` 固定；带 System Prompt 时 system 必须排在 user 前（精确 JSON 断言）；空白 systemPrompt 必须回退为只有 user；空白 tools 必须与旧请求体逐字节一致；空 body 会触发 `JsonUtility` 的 `ArgumentException`，必须归为 `ParseError`；W6-01 起 `temperature` 为 null 时旧请求体逐字节不变，改字段拼接顺序时同步精确断言；W6-02：`WithDuration` 设置耗时与负数钳制、`WithAttempts` 保留耗时 |
 | `LLMConfigTests.cs` | 3 | 缺失文件、合法文件（读取值并拼出 `/chat/completions`）、空 Key | 验证 `ValidationError` 文案含「缺少本地配置文件」等 |
 | `LLMErrorHandlingTests.cs` | 16 | 401/402/429/5xx/400/404/422 分类；各状态码提示；`error.message` 追加；3xx HTTP 与网络层 redirect 提示；网络错误关键字分类；常见网络失败翻译；保留原始错误；`IsRetryable`；构造参数默认值与非法参数；`WithAttempts` 不丢数据 | **断言了提示文案**：改 401 / 域名 / 3xx 等文案后必须同步测试；构造参数测试覆盖 `timeoutSeconds <= 0`、`maxRetries < 0`、`retryBaseDelayMilliseconds < 0` |
 | `LLMConfigSecurityTests.cs` | 14 | 仅环境变量（无文件）可用；环境变量 > 会话 > 文件；文件 Key；缺文件/空 Key 报未配置；保存后读回；保存参数校验；非 http/https 读取被拒与保存被拒；掩码不泄全 Key；会话 Key 设置/清除；配置路径偏好与恢复默认；默认路径位于项目外 | `[TearDown]` 调 `ClearSessionApiKey()`；环境变量通过 `LoadFrom` 注入，不改真实环境；保存测试用临时路径 |
@@ -1904,8 +1973,10 @@ CopyIssue(index, issue)
 | `ToolConversationTests.cs` | 20 | system + user 顺序、空白 system 省略、assistant 消息与 `tool_calls` 数组（多调用保序、空 arguments → `{}`、null 调用占位）、tool 消息 id 与转义、`EffectiveCallId`（有 id / 兜底 `call_N`）、`ToMessagesJson` 替换 system（有 / 无原 system）、完整两轮角色顺序、`Quote` 转义、`SystemPrompt` 含继续与总结关键词、`FormatConfirmMessage`（列表 / 空参数 / 空列表）、状态与日志文案一致性；W5-05：模糊指令 Prompt 护栏、`FormatCompletedStatus/Log` 带失败个数且无失败保持原文案 | 纯字符串测试；**改 messages 结构、`SystemPrompt` 措辞、确认框或日志文案时同步** |
 | `ToolExecutorTests.cs` | 18 | W5-05：测试运行器临时场景真实调用 `ToolExecutor`——`rename_objects`（加前缀 / 跳过已带前缀 / 无匹配失败 / Undo 还原）、`set_property`（static / position / 缺对象 / 非法 bool·layer·tag·数字 / 非法属性）、`add_component`（Rigidbody / 已存在不重复 / 未知组件 / 缺对象）、`create_object`（Primitive + Undo 销毁 / 未知预制体）、未知工具 / 非法参数、失败不留空 Undo 组 | 复用 EditMode 测试运行器打开的 untitled 临时场景（不能再调 `NewScene(..., Additive)`，会抛 `InvalidOperationException`）；撤销断言前先 `Undo.FlushUndoRecordObjects()`；TearDown 只销毁测试新增根物体 + `Undo.ClearAll()`（**会清空撤销栈**） |
 | `LLMRequestSettingsTests.cs` | 11 | W6-01：温度 / 最大 token / 超时钳制（越界、两位小数、`NaN` 默认）、`FormatSummary` 文案、默认值与 `LLMClient` 常量一致、`EditorPrefs` 存取与越界自动钳制、`ResetToDefaults`、`CreateClient` 读取设置值、设置 0.5 / 2048 / 60 → `CreateClient` → 流式与多轮两条请求体均含 `"max_tokens":2048,"temperature":0.5}` + `FormatRequestParamsLog` 首行摘要 | 存取 `EditorPrefs` 的用例在 `finally` 里恢复原值，避免污染本机设置；可用 `EditorPrefs.GetFloat/GetInt` 读取旧值 |
+| `RequestUsageLogTests.cs` | 26 | W6-02：单价表（chat / reasoner / 未知 / 含前后缀 / 空模型）、`Estimate` 计算与负数钳制、`RequestUsageRecord.Create`（服务端 usage / 无 usage 按字符粗估并标 `TokensEstimated` / usage 合计为 0 用两项之和 / 失败记 0 与 `ErrorKind` / 空模型占位 / null 抛异常）、`DescribeScenario`、`FormatDuration`（秒 / 分秒）、`FormatCost`（4 位小数 / 负数 / NaN）、`FormatSummary`（成功 / 粗估 / 未知模型 / 失败 / 重试 / null 占位）、`FormatConsoleLog`（带路径 / 写失败 / 无后缀）、`BuildJsonLine`（成功字段精确 / 失败 / 转义 / 无密钥字段） | 纯字符串 / 纯逻辑测试，不联网不写盘；**改单价表、摘要 / 日志文案或 JSON 字段顺序时同步**；`BuildJsonLine_ContainsNoSecretFields` 断言日志行不含 `key` / `authorization` / `bearer` |
+| `RequestUsageWriterTests.cs` | 9 | W6-02：`ResolveLogPath`（`dataPath` → 项目根 `Logs/ai-assistant-requests.jsonl` / 空值返回空）、`TryAppend`（自动建目录并写单行 / 追加两条保序 / UTF-8 无 BOM / 文件不含密钥字段 / 空记录返回中文原因 / 空 `dataPath` 失败 / `Logs` 被同名文件占用时返回 false 不抛异常） | 写系统临时目录并在 `finally` 清理；**改日志相对路径 / 文件名或失败原因文案时同步** |
 
-**怎么跑**：Unity 菜单 `Window → General → Test Runner` → `EditMode` → `Run All`，应为 **519 passed**。根据 `AGENTS.md` 要求，改完代码、提示文案或错误信息后**全量跑一遍**。
+**怎么跑**：Unity 菜单 `Window → General → Test Runner` → `EditMode` → `Run All`，应为 **556 passed**。根据 `AGENTS.md` 要求，改完代码、提示文案或错误信息后**全量跑一遍**。
 
 **扩展测试约定**：新测试放对应文件（或按新主题新建文件并在此表加行）；不读真实 Key、不写仓库目录、不依赖网络；涉及 `internal` 成员可直接调用（同一程序集 `Assembly-CSharp-Editor`）。
 
@@ -2756,6 +2827,84 @@ CopyIssue(index, issue)
 - 单项参数的 getter 与 setter 都要钳制——用户手动改注册表 / 旧版本残留坏值时也不能让请求体非法；
 - 与 `LLMClient` 的常量同名（`DefaultMaxTokens` / `DefaultTimeoutSeconds`）是刻意保持一致，改 `LLMClient` 默认值时这里自动跟随（const 引用）。
 
+### 7.35 `RequestUsageRecord.cs`（请求用量记录，W6-02）
+
+- **位置 / 命名空间**：`Assets/Editor/Core/RequestUsageRecord.cs`，`UnityAiAssistant.Editor.Core`
+- **类型**：`public enum UsageScenario`、`public sealed class RequestUsageRecord`（构造赋值后只读）
+- **职责**：一次 LLM 请求的用量记录（场景 / 模型 / token / 耗时 / 尝试次数 / 成功与否 / 错误类别 / 费用估算）；`Create` 纯函数把 `LLMResult` 转成记录。
+- **依赖**：`System`、同层 `LLMResult`、`ContextPacker.EstimateTokens`、`RequestCostEstimator`；不碰 Unity API、不写文件、不持有 Key。
+
+**关键成员**：
+
+| 成员 | 说明 |
+|---|---|
+| `UsageScenario` | `Chat` / `Review` / `GenerateScript` / `ToolSelect` / `ToolOperation`（只用于中文标签，不参与请求逻辑） |
+| 属性 | `Timestamp` / `Scenario` / `Model`（空 → `未配置`）/ `PromptTokens` / `CompletionTokens` / `TotalTokens` / `TokensEstimated` / `DurationMilliseconds` / `IsSuccess` / `ErrorKind` / `Attempts` / `CostCny`；构造时 token、耗时、费用负数钳到 0，`Attempts` 至少 1，成功时 `ErrorKind` 置空串 |
+| `Create(scenario, model, result, requestText, completionText, timestamp)` | 失败 / 取消 → token 与费用 0，保留 `result.Kind.ToString()`、`Attempts` 与耗时；成功 → 用 `result` 的 usage（`PromptTokens` / `CompletionTokens` / `TotalTokens`，`TotalTokens` 为 0 时用两者之和）；成功但 prompt / completion 都为 0 → 用 `ContextPacker.EstimateTokens(字符数)` 粗估并置 `TokensEstimated = true`；最后 `RequestCostEstimator.Estimate` 算费用 |
+
+**调用关系**：
+- 谁调用它：`AIAssistantWindow.RecordRequestUsage`（经 `RequestUsageLog` / `RequestUsageWriter` 输出）、`RequestUsageLogTests`。
+- 它调用谁：`LLMResult` 属性、`ContextPacker.EstimateTokens`、`RequestCostEstimator.Estimate`。
+
+**维护注意**：
+- `requestText` / `completionText` 只用于粗估，**不落日志**；粗估口径必须与 `ContextPacker.EstimateTokens`（2 字符 / token）一致，摘要与日志靠 `TokensEstimated` 标注「按字符粗估 / 按粗估 token」，不要把粗估当真实 usage。
+- 新增场景时同步 `UsageScenario`、`RequestUsageLog.DescribeScenario` 与测试。
+- 记录里**不允许**出现 Key / 请求头字段（结构上没有，也不要加）。
+
+### 7.36 `RequestCostEstimator.cs`（费用估算，W6-02）
+
+- **位置 / 命名空间**：`Assets/Editor/Core/RequestCostEstimator.cs`，`UnityAiAssistant.Editor.Core`
+- **类型**：`public static class RequestCostEstimator`
+- **职责**：按 token 估算单次请求费用（人民币，仅供参考，不是账单）；纯函数，不读配置不写文件。
+- **依赖**：`System`。
+
+| 成员 | 说明 |
+|---|---|
+| 常量 | `DefaultInputPricePerMillion = 2.0`、`DefaultOutputPricePerMillion = 8.0`、`DeepSeekChatInputPricePerMillion = 2.0`、`DeepSeekChatOutputPricePerMillion = 8.0`、`DeepSeekReasonerInputPricePerMillion = 4.0`、`DeepSeekReasonerOutputPricePerMillion = 16.0`（元 / 百万 token） |
+| `Estimate(model, promptTokens, completionTokens)` | 输入 token × 输入单价 + 输出 token × 输出单价（÷ 1,000,000）；token 负数按 0 |
+| `ResolvePrice(model, out inputPricePerMillion, out outputPricePerMillion)` | 模型名 trim + 小写后包含匹配：含 `reasoner` → 推理模型价；含 `deepseek-chat` 或等于 `deepseek` → 对话模型价；其余 → 默认价（兼容代理加前后缀） |
+| `IsKnownModel(model)` | 是否命中单价表；摘要 / 日志对未命中模型标注「默认单价」 |
+
+**维护注意**：单价写死常量，改价时同步 `RequestUsageLogTests`（`Estimate` / `ResolvePrice` / `IsKnownModel`）与 `docs/practice/W6-02-usage-cost-notes.md`；估算只用于展示与日志，**不得**写进账单 / 计费逻辑；模型名用包含匹配而非全等，避免代理改名后匹配不到。
+
+### 7.37 `RequestUsageLog.cs`（用量文案与 JSON 行，W6-02）
+
+- **位置 / 命名空间**：`Assets/Editor/Core/RequestUsageLog.cs`，`UnityAiAssistant.Editor.Core`
+- **类型**：`public static class RequestUsageLog`
+- **职责**：用量记录的文案格式化与 JSON 行拼装（纯函数，不写文件、不读配置）。
+- **依赖**：`System`、`System.Globalization`、`System.Text`、同层 `RequestUsageRecord` / `RequestCostEstimator`。
+
+| 成员 | 说明 |
+|---|---|
+| `EmptySummary` | `最近一次请求：尚无（完成一次请求后，这里显示耗时、输入 / 输出 token 与费用估算）` |
+| `DescribeScenario(scenario)` | 场景中文标签：`对话` / `审查` / `生成脚本` / `工具选择` / `AI 操作` |
+| `FormatDuration(ms)` | 不足 1 分钟 `1.23s`（两位小数）；满 1 分钟 `1 分 5.00 秒`；负数按 0 |
+| `FormatCost(cny)` | 固定 4 位小数 `¥0.0051`（不变文化；NaN / Infinity 按 0） |
+| `FormatMetrics(record)` | 成功：`对话 · 模型 … · 耗时 1.23s · 输入 1,422 / 输出 286 / 合计 1,708 tokens（服务端 usage） · 费用约 ¥0.0051`（重试过追加 ` · 共尝试 N 次`；未知模型追加 `（默认单价）`；粗估 token 追加 `（按粗估 token）`）；失败：`… · 失败（Timeout）`（不显示费用） |
+| `FormatSummary(record)` | `最近一次请求：` + `FormatMetrics`；null → `EmptySummary` |
+| `FormatConsoleLog(record, logPath, writeError)` | `[AI 助手] 请求用量：{指标}；已追加到请求日志 {路径}`；写入失败时改为 `…；请求日志写入失败：{原因}` |
+| `BuildJsonLine(record)` | 一行 JSON：`time` / `scenario` / `model` / `promptTokens` / `completionTokens` / `totalTokens` / `tokensEstimated` / `durationMs` / `attempts` / `success` / `errorKind` / `costCny`（不含换行，字符串做 JSON 转义） |
+| `EscapeJsonString(value)`（internal） | JSON 字符串转义（引号 / 反斜杠 / 换行 / 回车 / 制表符 / 其余控制字符 → `\uXXXX`） |
+
+**维护注意**：数字格式统一 `CultureInfo.InvariantCulture`（中文系统不能出现逗号小数点），金额固定 4 位小数；JSON 字段固定且**不得加入 Key / 请求头字段**（`BuildJsonLine_ContainsNoSecretFields`、`TryAppend_LogFileContainsNoSecretFields` 锁定）；改摘要 / 日志文案或字段顺序时同步 `RequestUsageLogTests` 与 `RequestUsageWriterTests`。
+
+### 7.38 `RequestUsageWriter.cs`（用量日志落盘，W6-02）
+
+- **位置 / 命名空间**：`Assets/Editor/Core/RequestUsageWriter.cs`，`UnityAiAssistant.Editor.Core`
+- **类型**：`public static class RequestUsageWriter`
+- **职责**：把用量记录追加写到 `{项目根}/Logs/ai-assistant-requests.jsonl`——整个用量功能里**唯一写文件的地方**。
+- **依赖**：`System`、`System.IO`、`System.Text`、`RequestUsageRecord`、`RequestUsageLog`；不依赖 Unity API（测试可传临时目录）。
+
+| 成员 | 说明 |
+|---|---|
+| `LogFolderName` / `LogFileName` / `LogRelativePath` | `Logs` / `ai-assistant-requests.jsonl` / `Logs/ai-assistant-requests.jsonl` |
+| `HintText` | `请求明细追加到 Logs/ai-assistant-requests.jsonl（不记录 API Key / 请求头）。`（窗口底部提示） |
+| `ResolveLogPath(dataPath)` | `{dataPath}/../Logs/ai-assistant-requests.jsonl` 规范化为绝对路径；`dataPath` 为空或异常返回空串 |
+| `TryAppend(dataPath, record, out logPath, out error)` | 目录不存在自动创建 → `File.AppendAllText(logPath, BuildJsonLine(record) + "\n", new UTF8Encoding(false))`；成功返回 true 与完整路径；记录为空 / 路径为空 / IO 异常返回 false 与中文原因（不抛异常） |
+
+**调用关系**：`AIAssistantWindow.RecordRequestUsage`（用 `Application.dataPath`）；`RequestUsageWriterTests`（传临时目录）。
+**维护注意**：日志必须在 `Logs/` 下（已 gitignore，不入库）；追加写、UTF-8 无 BOM、每行一条 JSON；写失败只返回原因（窗口打 Warning），**不要抛异常影响请求结果**；不要把日志路径改成仓库内目录。
+
 ---
 
 ## 8. 配置、外部接口与日志
@@ -2771,6 +2920,7 @@ CopyIssue(index, issue)
 | JSON 字段 | `provider`（固定写 `deepseek`）、`baseUrl`、`model`、`apiKey` |
 | 编码 | UTF-8 无 BOM；保存时 `JsonUtility.ToJson(local, true)` 缩进 |
 | 验证逻辑 | Key 非空 + `baseUrl` 为 http/https 绝对地址（保存时同样校验） |
+| 请求用量日志（W6-02） | `<项目根>/Logs/ai-assistant-requests.jsonl`（JSON Lines，UTF-8 无 BOM，追加写；`Logs/` 已 gitignore，不入库；只含统计字段，无 Key） |
 
 ### 8.2 外部接口（OpenAI 兼容）
 
@@ -2937,6 +3087,8 @@ data: [DONE]
 | `[AI 助手] 发送时发生未预期异常：...` | 窗口侧兜底异常（正常不应出现） | Error |
 | `[LLMClient] POST {url}（流式，temperature=0.5，max_tokens=2048，超时=60s，已使用 System Prompt N 字符）` 或 `（流式，temperature=1，max_tokens=1024，超时=30s，未使用 System Prompt）` + `请求体: {...}` | 流式请求开始（**不含 Key**）；W3-03 起标注是否带 system 消息及字符数，W5-01 起标注 `max_tokens`，W6-01 起第一行固定输出生效参数 `temperature=…，max_tokens=…，超时=…s`（来自 `FormatRequestParamsLog`，不展开请求体即可核对） | Log |
 | `[LLMClient] POST {url}（temperature=…，max_tokens=…，超时=…s，已使用 System Prompt …）` / `（多轮消息，temperature=…，max_tokens=…，超时=…s，已附带工具定义（N 字符））` + `请求体: {...}` | W6-01：非流式（发送 / 工具选择）与多轮消息（AI 操作）请求第一行的同款参数摘要；参数为客户端快照值（设置页 → `CreateClient`） | Log |
+| `[AI 助手] 请求用量：对话 · 模型 deepseek-chat · 耗时 1.23s · 输入 1,422 / 输出 286 / 合计 1,708 tokens（服务端 usage） · 费用约 ¥0.0051；已追加到请求日志 F://…//Logs//ai-assistant-requests.jsonl` | W6-02 每次请求结束后：场景 / 模型 / 耗时（含重试）/ 输入·输出·合计 token（服务端 usage 或「按字符粗估」）/ 费用估算（未知模型标「默认单价」、粗估 token 标「按粗估 token」、重试过标「共尝试 N 次」）；失败显示 `失败（错误类别）`、不显示费用；末段给出请求日志路径 | Log |
+| `[AI 助手] 请求用量：…；请求日志写入失败：{原因}` | W6-02 请求日志写盘失败（`Logs/` 被占 / 权限不足等）：只打 Warning，请求结果与窗口底部摘要不受影响 | Warning |
 | `[LLMClient] 流式请求成功：prompt_tokens=...，completion_tokens=...，total_tokens=...，finish_reason=stop，增量块=N，共 M 字符` | 流式完成、用量与 `finish_reason`（W5-01 起） | Log |
 | `[LLMClient] 流式请求已取消：已收到 N 个增量块、M 字符，已中止 UnityWebRequest（发起后 X.XX 秒）。` | 流式取消（`Abort()` 后打印；窗口仍保留已输出内容） | Log |
 | `[AI 助手] 用户点击停止，正在中止请求…` | 用户点击「停止」、置位取消令牌 | Log |
@@ -3064,8 +3216,8 @@ data: [DONE]
 
 | 文档 | 内容 |
 |---|---|
-| [`README.md`](../README.md) | 仓库入口与打开方式（含「功能清单（v1 草稿）」13 项功能表 + 适用对象 / 已知限制 / Roadmap） |
-| [`AGENTS.md`](../AGENTS.md) | 项目约定 v1.1：环境、命名、红线、验收、已知坑、§9 评测基线（第 6 周 W6-01） |
+| [`README.md`](../README.md) | 仓库入口与打开方式（含「功能清单（v1 草稿）」14 项功能表 + 适用对象 / 已知限制 / Roadmap） |
+| [`AGENTS.md`](../AGENTS.md) | 项目约定 v1.2：环境、命名、红线、验收、已知坑、§9 评测基线（第 6 周 W6-01 / W6-02） |
 | [`docs/weekly/week1.md`](weekly/week1.md) | 第 1 周复盘（工具与规范就位） |
 | [`docs/weekly/week2.md`](weekly/week2.md) | 第 2 周复盘（最小闭环，40 测试） |
 | [`docs/weekly/week3.md`](weekly/week3.md) | 第 3 周复盘（流式输出 + 上下文打包 + 代码块复制，116 测试） |
@@ -3090,6 +3242,7 @@ data: [DONE]
 | [`docs/practice/W5-04-tool-executor-notes.md`](practice/W5-04-tool-executor-notes.md) | W5-04 本地工具执行器与多轮回调：参数解析、4 个工具执行与 Undo、多轮 messages 与确认框、3 轮试跑、验收与边界 |
 | [`docs/practice/W5-05-e2e-failure-notes.md`](practice/W5-05-e2e-failure-notes.md) | W5-05 端到端测试与失败护栏：5 条指令 5/5、模糊指令护栏、失败回滚 Undo 组、`tag` 预校验、`ToolExecutorTests` 18、验收与边界 |
 | [`docs/practice/W6-01-request-settings-notes.md`](practice/W6-01-request-settings-notes.md) | W6-01 设置页请求参数与窗口状态条：EditorPrefs 存参数、无需重启生效、顶部状态条与参数摘要、日志首行参数摘要、验收与边界 |
+| [`docs/practice/W6-02-usage-cost-notes.md`](practice/W6-02-usage-cost-notes.md) | W6-02 请求用量统计、费用估算与请求日志：usage 优先 / 字符粗估、单价表、窗口底部摘要、jsonl 日志（不含 Key）、验收与边界 |
 
 ### 10.2 术语表
 

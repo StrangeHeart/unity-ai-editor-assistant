@@ -4,7 +4,7 @@
 
 ## 功能清单（v1 草稿）
 
-> W5-06 整理的草稿（对应 `54bc03b` / 489 个测试），W6-01 追加第 13 项（对应 `e7b9730` / 519 个测试）；第 6 周 W6-03 写项目叙事时在此基础上补截图、架构图与三步安装说明。
+> W5-06 整理的草稿（对应 `54bc03b` / 489 个测试），W6-01 追加第 13 项（对应 `e7b9730` / 519 个测试），W6-02 追加第 14 项（对应 `b4a3b0f` / 556 个测试）；第 6 周 W6-03 写项目叙事时在此基础上补截图、架构图与三步安装说明。
 
 | # | 功能 | 你能做什么 | 入口 | 状态 |
 |---|---|---|---|---|
@@ -19,8 +19,9 @@
 | 9 | 自然语言操作场景（确认后执行） | 一句话让 AI 用工具改场景：每轮先弹确认框（工具名 + 参数）→ 本地执行 → 结果回传模型 → 继续或总结（最多 3 轮）；每次工具调用一个 Undo 组，Ctrl+Z 一次撤销；状态行写明成功 / 失败个数 | 按钮「执行 AI 操作」 | ✅ W5-04 / W5-05 |
 | 10 | 失败护栏 | 模糊指令不猜、不调工具、直接追问；找不到物体 / 组件 / 预制体 / 标签或参数非法只报错不改场景；失败 / 异常自动回滚本次 Undo 组且不留空撤销记录 | 自动生效 | ✅ W5-05 |
 | 11 | 配置与 Key 安全 | Key 三级优先（环境变量 / 设置页临时 Key 仅内存 / 仓库外本地配置），界面只显示掩码；`baseUrl` / `model` 可配置 | 菜单 `Window/AI 助手设置` | ✅ W2 |
-| 12 | 测试与质量 | 519 个 EditMode 测试（请求体精确 JSON、SSE、解析容错、目录护栏、工具校验、真实执行器与 Undo 等）；代码审查评测基线：4 雷 5 轮全部检出、行号 100% 精确、误报 0 | Unity Test Runner → EditMode → Run All | ✅ W2 ~ W6 |
+| 12 | 测试与质量 | 556 个 EditMode 测试（请求体精确 JSON、SSE、解析容错、目录护栏、工具校验、真实执行器与 Undo、请求用量与费用估算等）；代码审查评测基线：4 雷 5 轮全部检出、行号 100% 精确、误报 0 | Unity Test Runner → EditMode → Run All | ✅ W2 ~ W6 |
 | 13 | 请求参数与状态提示 | 设置页可改温度（0~2）/ 最大 token（64~8192）/ 超时（1~300 秒），应用后**无需重启即生效**；窗口顶部显示「就绪 / 请求中…（操作）/ 出错：原因」与当前参数摘要；请求日志第一行直接列出生效参数 | 菜单 `Window/AI 助手设置`「请求参数」区；窗口顶部状态条 | ✅ W6-01 |
+| 14 | 请求用量与费用估算 | 每次请求结束记录模型 / 输入·输出 token（优先服务端 `usage`，缺失按字符粗估并标注）/ 耗时（含重试）/ 尝试次数 / 费用估算（DeepSeek 公开价目，仅供参考）；窗口底部固定显示最近一次请求的用量与费用，Console 同步打印；明细以 JSON Lines 追加到 `Logs/ai-assistant-requests.jsonl`（**不含 API Key / 请求头**） | 窗口底部「请求用量与费用估算」区；`Logs/ai-assistant-requests.jsonl` | ✅ W6-02 |
 
 **适用对象**：Unity 编辑器开发 / 工具开发学习者，以及想给 Editor 加 AI 能力但不想让模型直接乱改工程的团队。**仅 Editor 程序集**，不进入 Player 构建。
 
@@ -38,9 +39,9 @@
 
 ```
 Assets/              Unity 资源（脚本、场景、编辑器扩展）
-  Editor/Core/        LLMClient、LLMConfig、LLMResult、LLMRequestSettings、SystemPrompt、ContextPacker、ScriptReviewInput、ReviewPrompt、CodeReviewResult、ReviewResultParser、ReviewIssueLocator、ReviewReportBuilder、ReviewReportWriter、ScriptGenerationPrompt、GeneratedScriptResult、GeneratedScriptParser、GeneratedScriptWriter、EditorToolDefinition、EditorToolDefinitions、ToolCall、ToolArguments、ToolInvocation、ToolExecutionResult、ToolConversation、ToolAgentPrompt、ToolExecutor、CodeBlockParser、SseParser、SseDownloadHandler
-  Editor/UI/          AI 助手聊天窗口（含顶部状态条与参数摘要（W6-01）、审查输入区、审查请求、审查结果列表与定位、报告导出与复制、工具调用区（W5-03 仅测试选择 / W5-04 确认后执行 + 结果回传）、脚本生成 / 保存确认与代码预览、代码块渲染与一键复制、底部「已到最底部」提示）、设置窗口（含请求参数区）
-  Tests/Editor/       EditMode 测试（519 个）
+  Editor/Core/        LLMClient、LLMConfig、LLMResult、LLMRequestSettings、RequestUsageRecord、RequestCostEstimator、RequestUsageLog、RequestUsageWriter、SystemPrompt、ContextPacker、ScriptReviewInput、ReviewPrompt、CodeReviewResult、ReviewResultParser、ReviewIssueLocator、ReviewReportBuilder、ReviewReportWriter、ScriptGenerationPrompt、GeneratedScriptResult、GeneratedScriptParser、GeneratedScriptWriter、EditorToolDefinition、EditorToolDefinitions、ToolCall、ToolArguments、ToolInvocation、ToolExecutionResult、ToolConversation、ToolAgentPrompt、ToolExecutor、CodeBlockParser、SseParser、SseDownloadHandler
+  Editor/UI/          AI 助手聊天窗口（含顶部状态条与参数摘要（W6-01）、审查输入区、审查请求、审查结果列表与定位、报告导出与复制、工具调用区（W5-03 仅测试选择 / W5-04 确认后执行 + 结果回传）、脚本生成 / 保存确认与代码预览、代码块渲染与一键复制、底部「已到最底部」提示、底部「请求用量与费用估算」（W6-02））、设置窗口（含请求参数区）
+  Tests/Editor/       EditMode 测试（556 个）
   Scripts/Test/       BadExample.cs（W4-01 / W4-04 代码审查评测用埋雷脚本，26 行，4 个雷已去掉答案注释）
   Scenes/             默认场景 SampleScene
 Packages/            包依赖清单（manifest.json）
@@ -51,7 +52,7 @@ docs/demo/           W5-06 demo v1 脚本、分镜与录制清单（视频 demo-
 docs/practice/       练习与审查记录
 .cursorignore        Cursor 索引排除 Unity 生成目录与工程文件
 .gitignore           忽略 Library/Temp/Logs/UserSettings 等本机缓存
-AGENTS.md            项目约定 v1.1（AI 协作前必读）
+AGENTS.md            项目约定 v1.2（AI 协作前必读）
 tools.json           W5-03 工具 Schema 导出（4 个编辑器工具，缩进版，单测逐字符比对防漂移）
 ```
 
@@ -75,4 +76,5 @@ Unity Hub → Projects → Add → 选择本目录（或在 `F:\Projects\unity-a
 **第 3 周已完成（2026-12-25 ~ 12-26 提前完成，6/6）**：W3-01 接入 SSE 流式输出（回复逐字显示），W3-02「停止」主按钮（点击后中止请求、保留已输出内容、可再次发送），W3-03 System Prompt 与固定输出结构（`## 结论` → `## 代码` → `## 注意事项`，窗口开关可做有无对比，对比记录见 `docs/practice/W3-03-system-prompt-compare.md`），W3-04 上下文打包（选中 `.cs` 脚本后按 8,000 字符预算截断并拼到问题前，窗口显示字符 / token 估算与截断提示，实测记录见 `docs/practice/W3-04-context-pack-notes.md`），W3-05 输出区代码块渲染与一键复制（` ``` ` 代码块带 helpBox、等宽自动折行与标题栏，「复制代码」只复制正文不含围栏、按钮短暂显示「已复制 ✓」，记录见 `docs/practice/W3-05-code-block-notes.md`），W3-06 第 3 周复盘 `docs/weekly/week3.md` 与 `AGENTS.md` v0.3（已知坑补充 SSE 断行 / 空闲超时 / 上下文截断 / 嵌套 ScrollView 样式警告等）。
 **第 4 周已完成（代码审查，2026-12-29 提前完成，6/6）**：W4-01 审查输入准备——窗口「审查输入」区随选中显示 `.cs` 文件名 / 总行数 / 字符数 / 带行号后 token 估算，可折叠预览前 10 行带行号文本（每行 `N | 原文`）；操作栏「审查选中脚本」按钮或菜单 `Tools/AI 助手/审查选中脚本` 读取全文（不截断，超 8,000 字符仅提示），记录见 `docs/practice/W4-01-review-input-notes.md`；`Assets/Scripts/Test/BadExample.cs` 已埋好 4 个雷作为评测素材（注释标「雷 N」，发给模型前需去掉）。W4-02 审查 Prompt 与输出 Schema——「审查选中脚本」升级为**真实审查请求**：固定六类审查项（GC/内存、空引用、性能、命名与可读性、Unity 生命周期、热更边界）的审查专用 System Prompt（不受「使用 System Prompt」开关影响），要求返回纯 JSON 数组 `line / severity / issue / suggestion`（最多 8 条，无问题 `[]`）；`ReviewResultParser` 容错解析（剥围栏与说明文字、逐条校验跳过非法条目、`severity` 别名归一、行号越界提示），成功输出 `共 N 条问题（高 X / 中 Y / 低 Z）` 并缓存结果，失败**降级为纯文本**并保留原始回复，记录见 `docs/practice/W4-02-review-prompt-notes.md`。W4-03 审查结果列表 UI 与定位——窗口「审查结果」区把问题按严重度排序展示为可点击卡片（`【高】第 N 行 / 问题 / 建议`），点击卡片或「定位」用 `AssetDatabase.OpenAsset` 打开外部脚本编辑器跳到对应行（越界钳制到最后一行并提示，打开失败把 `路径:行号` 写入剪贴板兜底），「复制」把「路径:行号 + 严重度 + 问题 + 建议」写入剪贴板；降级 / 0 条 / 审查中各有提示，记录见 `docs/practice/W4-03-review-list-notes.md`。W4-04 埋雷脚本评测——去掉 `BadExample.cs` 的答案注释（26 行、4 雷：`_target` 未判空 L14、每帧 `new List` L16、每帧 `GetComponent` L19、`public float moveSpeed` L8），用同一套审查 Prompt + 解析器对干净脚本跑 5 次真实审查：4/4 雷每轮全检出（平均检出率 100%、行号 100% 精确）、误报 0、额外合理建议 1 条、解析降级 0，记录见 `docs/practice/W4-04-eval-record.md`；W4-05 导出审查报告与问题清单——结果列表下方新增「导出报告 (.md)」「复制报告」「复制问题清单」，报告（概览 + 问题清单表 + 逐条修复前后对比）写到项目根目录 `review-report-yyyyMMdd-HHmmss.md` 与固定名 `review-report.md`（UTF-8 无 BOM，产物已 `.gitignore`），`复制报告` / `复制问题清单` 一键写剪贴板，记录见 `docs/practice/W4-05-export-report-notes.md`；W4-06 第 4 周复盘——`docs/weekly/week4.md`（5 轮评测 4/4 雷全检出、检出率 100%、行号 100%、误报 0、测试 116 → 280）与 `AGENTS.md` v0.4（新增 §9 评测基线与 W4 已知坑）。**280 个 EditMode 测试全绿**。
 **第 5 周已完成（脚本生成 + Tool Calling，2026-12-30 ~ 12-31 提前完成，6/6）**：W5-01 自然语言生成 Editor 脚本（3 个真实需求全部五项检查通过、离线编译 0/0；截断 / 大括号不配平判失败）、W5-02 保存确认与目录护栏（只允许 `Assets/Editor/Generated/{类名}.cs`，确认后落盘并刷新编译，不自动执行）、W5-03 4 个编辑器工具的中文 Schema 与 `tools.json`（真实接口两轮 5/5 返回预期 tool call）、W5-04 本地工具执行器与多轮回调（确认框 → 执行 → 结果回传 → 最多 3 轮后强制总结，每次调用一个 Undo 组；真实接口 3 轮跑通）、W5-05 端到端 5 条自然语言指令试跑 **5/5**（含模糊指令直接追问、错误对象如实报错不改场景）+ 失败护栏（失败 / 异常回滚 Undo 组、失败不留空记录、状态行标出成功 / 失败个数）+ `ToolExecutorTests` 18 个（测试 280 → **489**）、W5-06 第 5 周复盘 `docs/weekly/week5.md`、demo v1 脚本与录制清单 `docs/demo/README.md`、本「功能清单（v1 草稿）」、`AGENTS.md` v1.0。各任务细节与实测见 `docs/practice/W5-01-gen-script-notes.md` ~ `W5-05-e2e-failure-notes.md`，调用流程见 `docs/ARCHITECTURE.md` §6.15 ~ §6.18。**489 个 EditMode 测试全绿**。
-**第 6 周进行中（作品化，2026-12-31 开工）**：W6-01 设置页请求参数与窗口状态条——设置页新增温度 / 最大 token / 超时三项请求参数（存 `EditorPrefs`，应用后**无需重启即生效**），窗口顶部新增「就绪 / 请求中…（操作）/ 出错：原因」状态条与当前参数摘要，五条请求链路统一经 `LLMRequestSettings.CreateClient` 创建客户端，请求日志第一行直接列出生效参数（`temperature=…，max_tokens=…，超时=…s`）；测试 489 → **519**（`LLMRequestSettingsTests` 11 + `LLMClientTests` +14 + `AIAssistantWindowTests` +5）。细节见 `docs/practice/W6-01-request-settings-notes.md`，调用流程见 `docs/ARCHITECTURE.md` §6.19。**519 个 EditMode 测试全绿**。
+**第 6 周进行中（作品化，2026-12-31 开工）**：W6-01 设置页请求参数与窗口状态条——设置页新增温度 / 最大 token / 超时三项请求参数（存 `EditorPrefs`，应用后**无需重启即生效**），窗口顶部新增「就绪 / 请求中…（操作）/ 出错：原因」状态条与当前参数摘要，五条请求链路统一经 `LLMRequestSettings.CreateClient` 创建客户端，请求日志第一行直接列出生效参数（`temperature=…，max_tokens=…，超时=…s`）；测试 489 → **519**（`LLMRequestSettingsTests` 11 + `LLMClientTests` +14 + `AIAssistantWindowTests` +5）。细节见 `docs/practice/W6-01-request-settings-notes.md`，调用流程见 `docs/ARCHITECTURE.md` §6.19。
+**第 6 周进行中（续）**：W6-02 请求用量统计、费用估算与请求日志——每次请求（对话 / 审查 / 生成脚本 / 工具选择 / AI 操作的每一轮与总结轮）记录模型、输入 / 输出 token（优先服务端 `usage`，缺失按字符粗估并标注）、耗时（含重试）、尝试次数与费用估算（`RequestCostEstimator` 按 DeepSeek 公开价目：`deepseek-chat` 2 / 8、`deepseek-reasoner` 4 / 16 元每百万 token，未知模型默认价）；窗口底部固定显示「请求用量与费用估算」（最近一次请求的耗时 / token / 费用约 ¥x，不再滚动滚走），Console 打印 `[AI 助手] 请求用量：…`，每条记录以 JSON Lines 追加到 `Logs/ai-assistant-requests.jsonl`（已 gitignore，**不含 API Key / 请求头**）；测试 519 → **556**（`RequestUsageLogTests` 26 + `RequestUsageWriterTests` 9 + `LLMClientTests` +2）。细节见 `docs/practice/W6-02-usage-cost-notes.md`，调用流程见 `docs/ARCHITECTURE.md` §6.20。**556 个 EditMode 测试全绿**。
