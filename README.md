@@ -29,6 +29,11 @@
 | 生成 Editor 脚本（3 个真实需求） | 五项检查全通过，离线编译 **0 error / 0 warning** | `docs/practice/W5-01-gen-script-notes.md` |
 | 自然语言操作场景（5 条真实指令，含模糊指令与错误对象） | **5 / 5** 符合预期（模糊指令直接追问，错误对象如实报错且场景不变） | `docs/practice/W5-05-e2e-failure-notes.md` |
 
+## 技术文章
+
+- 掘金：《模型只提议，程序做动作：我在 Unity 编辑器里给 AI 装了四道闸门》 → <https://juejin.cn/post/7725440102507905051>（2027-01-01 发布，作者 九思152）
+- 本地源稿：[`docs/articles/w6-04-technical-article.md`](docs/articles/w6-04-technical-article.md)；发布指南：[`docs/articles/w6-04-publish-guide.md`](docs/articles/w6-04-publish-guide.md)
+
 ## 界面截图
 
 > 以下为 Unity 2022.3.17f1c1 实机截图（Windows）；截图里不出现任何 API Key。
@@ -228,7 +233,7 @@ Console 同步打印 `[AI 助手] 请求用量：…；已追加到请求日志 
 | v1.0（第 6 周 · 作品化） | 设置页请求参数与窗口状态条（W6-01） | ✅ |
 | | 请求用量、费用估算与请求日志（W6-02） | ✅ |
 | | 项目叙事 README、截图与架构图（W6-03） | ✅ |
-| | 发布一篇技术文章（W6-04） | ⏳ 待做 |
+| | 发布一篇技术文章（W6-04，掘金：[链接](https://juejin.cn/post/7725440102507905051)） | ✅ |
 | | GitHub Release v1.0 与发布材料（W6-05；demo 视频按需补录） | ⏳ 待做 |
 | 第 7 周（加分作品） | AI NPC 对话 Demo | 计划中 |
 | v1.x | 更多编辑器工具与参数类型；工具开关 / 风险分级（只读 / 需确认）；场景快照与一键回滚；用量按天 / 按项目汇总与预算告警；可配置的模型单价表 | 计划中 |
@@ -242,8 +247,9 @@ Console 同步打印 `[AI 助手] 请求用量：…；已追加到请求日志 
 | [`docs/weekly/`](docs/weekly/) | 第 1 ~ 5 周周复盘 |
 | [`docs/demo/README.md`](docs/demo/README.md) | demo v1 旁白 / 分镜 / 录制清单（视频 12-31 决定暂时跳过，需要时按清单补录） |
 | [`docs/images/`](docs/images/) | README 截图与截图说明（[`docs/images/README.md`](docs/images/README.md)） |
+| [`docs/articles/`](docs/articles/) | W6-04 技术文章：源稿 [`w6-04-technical-article.md`](docs/articles/w6-04-technical-article.md)（掘金：[链接](https://juejin.cn/post/7725440102507905051)）与发布指南 [`w6-04-publish-guide.md`](docs/articles/w6-04-publish-guide.md) |
 | [`tools.json`](tools.json) | 4 个编辑器工具的 JSON Schema 导出（与 `EditorToolDefinitions` 逐字符比对） |
-| [`AGENTS.md`](AGENTS.md) | 项目约定 v1.2：环境、命名、红线、验收、已知坑、评测基线 |
+| [`AGENTS.md`](AGENTS.md) | 项目约定 v1.4：环境、命名、红线、验收、已知坑、评测基线 |
 
 ## 目录结构
 
@@ -257,7 +263,7 @@ Assets/
   Scenes/            SampleScene
 Packages/            依赖清单（Unity 2022.3.17f1c1，2D 模板）
 ProjectSettings/     Unity 工程设置
-docs/                架构文档 / 周复盘 / 练习记录 / demo 脚本 / README 截图
+docs/                架构文档 / 周复盘 / 练习记录 / demo 脚本 / README 截图 / 技术文章
 tools.json           4 个编辑器工具的 JSON Schema
 AGENTS.md            项目约定
 README.md            本文件
@@ -281,6 +287,6 @@ README.md            本文件
 | 第 3 周 | 流式输出 + 上下文打包（116 测试） | ✅ 6/6 | [`week3.md`](docs/weekly/week3.md) |
 | 第 4 周 | 代码审查（280 测试） | ✅ 6/6 | [`week4.md`](docs/weekly/week4.md) |
 | 第 5 周 | 生成 Editor 脚本 + Tool Calling（489 测试） | ✅ 6/6 | [`week5.md`](docs/weekly/week5.md) |
-| 第 6 周 | 作品化：设置页 / 用量与成本 / README / 技术文章 / Release（556 测试） | 🔄 进行中 3/6 | 收尾后补 `week6.md` |
+| 第 6 周 | 作品化：设置页 / 用量与成本 / README / 技术文章 / Release（556 测试） | 🔄 进行中 4/6 | 收尾后补 `week6.md` |
 
 各任务的实现细节与踩坑记录在 [`docs/practice/`](docs/practice/)，架构与调用流程见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)。

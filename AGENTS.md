@@ -1,7 +1,7 @@
-# AGENTS.md — 项目约定 v1.3
+# AGENTS.md — 项目约定 v1.4
 
 > 任何 AI（Cursor / Copilot / 其他助手）在本仓库写代码前**先读本文件**。人也要照它 review。
-> 上次更新：2027-01-01（v1.3：第 6 周 W6-03 完成——仓库 `README.md` 重写为项目叙事（30 秒看懂 / 四道闸门 / 可复现数字 / 4 张实机截图 / 功能清单 14 项 / Mermaid 架构图 / 三步安装与配置 / 4 个使用示例 / 已知限制 / Roadmap）；新增 `docs/images/` 4 张 Unity 实机截图与截图说明、`docs/practice/W6-03-readme-notes.md`；测试仍为 556，纯文档无代码改动）。
+> 上次更新：2027-01-01（v1.4：第 6 周 W6-04 完成——技术文章在掘金发布《模型只提议，程序做动作：我在 Unity 编辑器里给 AI 装了四道闸门》<https://juejin.cn/post/7725440102507905051>；新增 `docs/articles/`（正文源稿 + 发布指南）与 `docs/practice/W6-04-article-notes.md`；仓库 `README.md` 新增「技术文章」入口并更新 Roadmap / 学习进度；测试仍为 556，纯文档无代码改动）。
 
 ## 1. 项目是什么
 
@@ -36,6 +36,7 @@ docs/
   practice/              # 练习与实现记录（W1 ~ W6）
   demo/                  # W5-06 demo v1 脚本 / 分镜 / 录制清单（视频 demo-v1.mp4 12-31 决定暂时跳过，需要时按清单录制）
   images/                # W6-03 README 实机截图：01-main-window.png ~ 04-generate-script.png + README.md（截图清单与脱敏要求）
+  articles/              # W6-04 技术文章：w6-04-technical-article.md（正文源稿）+ w6-04-publish-guide.md（发布指南）
 AGENTS.md                # 本文件
 README.md                # 项目叙事入口（W6-03 重写：30 秒看懂 / 截图 / 架构图 / 三步安装 / 示例 / 限制 / Roadmap）
 ```
@@ -68,6 +69,7 @@ README.md                # 项目叙事入口（W6-03 重写：30 秒看懂 / �
 - [ ] 有改动说明（改了什么、为什么、风险/后续项），并已 `git diff` 自检。
 - [ ] 涉及脚本、调用链、配置或错误类型变更时，已同步 `docs/ARCHITECTURE.md`（时间线 / 脚本说明 / 调用流程）。
 - [ ] 改动 `README.md` / `docs/images/` 时，相对链接与 4 张截图文件存在、截图无 Key 入镜（W6-03）。
+- [ ] 发布 / 更新技术文章时：记录平台、规范链接（掘金用 `/post/<id>`，不要用 `/spost/` 分享短链）、发布时间；文中数字与 `README.md` / `docs/practice/` 一致；同步 README「技术文章」入口与桌面记录（W6-04）。
 - [ ] 按任务粒度提交并推送到 `origin/main`。
 
 ## 7. 和 AI 协作时
@@ -121,6 +123,7 @@ README.md                # 项目叙事入口（W6-03 重写：30 秒看懂 / �
 - **README 图片文件名固定、按名引用（W6-03）**：`docs/images/01-main-window.png` / `02-tool-confirm.png` / `03-tool-summary.png` / `04-generate-script.png` 与仓库 `README.md` 的引用一一对应，换图**同名覆盖**，不要只改 README 不改文件名；新增 / 替换截图后同步 `docs/images/README.md` 的「当前入库截图」表（画面与尺寸）。截图必须是 Unity 2022.3.17f1c1 实机并人工复核脱敏：不出现 API Key、`%APPDATA%` 配置文件、无关窗口，设置页 Key 输入框必须为空；整屏 1920×1030（当前 01/03/04）与对话框特写（02 为 454×209）都可直接用，单张 ≤ 500 KB。
 - **README 数字与实现口径必须一致（W6-03）**：首页写死的数字（测试 **556**、功能 **14 项**、评测 **4 雷 5 轮全中 / 行号 20/20 / 误报 0**、生成脚本 3 个需求编译 0/0、工具选择 5/5、端到端 5 条指令 5/5、费用单价 chat 2/8 与 reasoner 4/16）改动时必须同步 `README.md`、`docs/ARCHITECTURE.md` §2 / §7.7、`AGENTS.md` 与 `docs/practice/` 对应记录；README 面向陌生人，详细过程留在 `docs/weekly/` 与 `docs/practice/`，不要把学习日志堆回首页；改完后自查相对链接与 `docs/images/` 文件存在性。
 - **README 架构图是 Mermaid，不另存图片（W6-03）**：`README.md` 的 `flowchart LR` 靠 GitHub 原生渲染，节点标签带引号；更细的调用流程以 `docs/ARCHITECTURE.md` 为准，改分层 / 模块职责时同步图里的子图（窗口层 / 核心层 / 本地存储 / 外部节点）与图下「一次执行 AI 操作怎么走」。
+- **技术文章链接与数字口径（W6-04）**：掘金文章规范链接是 `https://juejin.cn/post/7725440102507905051`（`/spost/<id>` 是分享短链，桌面浏览器打开 404），README / 记录 / 分享一律用 `/post/`；正文源稿在 `docs/articles/w6-04-technical-article.md`、发布步骤在 `docs/articles/w6-04-publish-guide.md`；文中数字（556 测试、4 雷 5 轮 4/4、行号 20/20、误报 0、3 个生成脚本 89 / 88 / 113 行、单价 chat 2/8 与 reasoner 4/16）必须与 README / `docs/practice/` 保持一致，改数字时文章与仓库同步；实际发布版配 2 张图（01 / 03），草稿中的 02 确认框图未上传（验收「配 2 张图」已达标，如需补齐在第四节「真正的坑在安全闭环：」后插入）；仓库 private 期间文末 GitHub 链接对读者 404，W6-05 转公开后恢复，不要为此改文章。
 
 ---
 
@@ -137,4 +140,4 @@ README.md                # 项目叙事入口（W6-03 重写：30 秒看懂 / �
 - **局限**：单文件 26 行、单模型、默认温度、5 次；只代表「显式性能 / 空引用 / 命名」类问题的小文件基线，不能推断大文件或其他模型；严重度在边界会波动，UI 依赖 `GetSortedIssues()` 程序排序；评测数据由离线脚本调用与窗口相同的 Prompt / 解析器 / 请求体得到（窗口手工复现步骤见记录 §8）。
 
 ---
-_变更记录：v0.0 项目初始化草稿（2026-12-15）→ v0.1 补全环境、命名、目录边界、红线与验收（2026-12-17）→ v0.2 更新 Key 存储与三级优先级、网络红线（http/https、禁止重定向、失败转 LLMResult、Abort 主线程）、测试全量要求、新增「已知坑」（2026-12-22，W2-06）→ v0.2 补充 `docs/ARCHITECTURE.md` 目录与验收同步项（2026-12-22）。→ v0.3 补充 SSE 流式红线（按字节缓冲整行 UTF-8 解码、空闲超时、仅未输出前重试、取消保留内容、回调加锁）、已知坑新增 SSE 跨块、流式重试、token 粗估 / 上下文截断、嵌套 ScrollView 样式警告、改文案同步测试、导入期改文件→ v0.4 新增 §9 评测基线（W4-04）、已知坑新增答案注释、模型输出需程序归一排序、`richText = false`、报告落盘与表格转义、评测期 500 重试、外部编辑器跳行（2026-12-29，W4-06）→ v0.5 测试数 280 → 339，已知坑新增生成脚本 `max_tokens` 截断与 `finish_reason`、代码预览逐行绘制、生成目录不入库（2026-12-30，W5-01）→ v0.6 测试数 339 → 361，已知坑新增生成脚本落盘护栏与确认框、窗口外层滚动 / 说明折叠 / 输出区固定高度与底部提示（2026-12-30，W5-02）→ v0.7 测试数 361 → 411，已知坑新增 `tools` 字段拼接与响应 DTO 分离、`tools.json` 与代码同步、W5-03 只选择不执行（2026-12-30，W5-03）→ v0.8 测试数 411 → 469，已知坑新增 `ToolExecutor` 唯一改场景入口 + 每调用一个 Undo 组、多轮工具循环与确认框、`affected` 与 `tool_call_id` 配对（2026-12-30，W5-04）→ v0.9 测试数 469 → 489，已知坑新增失败 / 异常回滚 Undo 组、未定义 tag 预校验、EditMode 测试运行器临时场景与 Undo 清理、模糊指令护栏与失败计数文案（2026-12-31，W5-05）→ v1.0 第 5 周 W5-01 ~ W5-06 全部完成（测试 280 → 489，含 W5-06 周复盘 `docs/weekly/week5.md` / demo v1 脚本 `docs/demo/README.md` / README 功能清单草稿 / `AGENTS.md` v1.0；第 6 周起进入作品化阶段）（2026-12-31，W5-06）→ v1.1 测试数 489 → 519，新增已知坑：请求参数存 EditorPrefs + `CreateClient`、`DefaultRequestMaxTokens` 命名与请求体 `temperature` 拼接、请求日志首行参数摘要（`FormatRequestParamsLog`）、窗口状态条与参数摘要刷新时机（2026-12-31，W6-01）→ v1.2 测试数 519 → 556，新增已知坑：请求用量记录（usage 优先 / 字符粗估 / 失败记 0）、耗时只在公开 `Send*` 统计（`WithDuration` / `SendChatStreamWithRetryAsync`）、费用估算单价表（非账单）、请求日志 `Logs/ai-assistant-requests.jsonl` 不含 Key、窗口底部用量区固定可见（2027-01-01，W6-02）→ v1.3 第 6 周 W6-03 完成：`README.md` 重写为项目叙事（30 秒看懂 / 4 张实机截图 / 功能清单 14 项 / Mermaid 架构图 / 三步安装 / 4 个示例 / 已知限制 / Roadmap）、新增 `docs/images/` 截图与 `docs/images/README.md`、`docs/practice/W6-03-readme-notes.md`；新增已知坑：README 图片文件名固定并按名引用、README 数字与实现口径一致、架构图用 Mermaid（2027-01-01，W6-03）。_
+_变更记录：v0.0 项目初始化草稿（2026-12-15）→ v0.1 补全环境、命名、目录边界、红线与验收（2026-12-17）→ v0.2 更新 Key 存储与三级优先级、网络红线（http/https、禁止重定向、失败转 LLMResult、Abort 主线程）、测试全量要求、新增「已知坑」（2026-12-22，W2-06）→ v0.2 补充 `docs/ARCHITECTURE.md` 目录与验收同步项（2026-12-22）。→ v0.3 补充 SSE 流式红线（按字节缓冲整行 UTF-8 解码、空闲超时、仅未输出前重试、取消保留内容、回调加锁）、已知坑新增 SSE 跨块、流式重试、token 粗估 / 上下文截断、嵌套 ScrollView 样式警告、改文案同步测试、导入期改文件→ v0.4 新增 §9 评测基线（W4-04）、已知坑新增答案注释、模型输出需程序归一排序、`richText = false`、报告落盘与表格转义、评测期 500 重试、外部编辑器跳行（2026-12-29，W4-06）→ v0.5 测试数 280 → 339，已知坑新增生成脚本 `max_tokens` 截断与 `finish_reason`、代码预览逐行绘制、生成目录不入库（2026-12-30，W5-01）→ v0.6 测试数 339 → 361，已知坑新增生成脚本落盘护栏与确认框、窗口外层滚动 / 说明折叠 / 输出区固定高度与底部提示（2026-12-30，W5-02）→ v0.7 测试数 361 → 411，已知坑新增 `tools` 字段拼接与响应 DTO 分离、`tools.json` 与代码同步、W5-03 只选择不执行（2026-12-30，W5-03）→ v0.8 测试数 411 → 469，已知坑新增 `ToolExecutor` 唯一改场景入口 + 每调用一个 Undo 组、多轮工具循环与确认框、`affected` 与 `tool_call_id` 配对（2026-12-30，W5-04）→ v0.9 测试数 469 → 489，已知坑新增失败 / 异常回滚 Undo 组、未定义 tag 预校验、EditMode 测试运行器临时场景与 Undo 清理、模糊指令护栏与失败计数文案（2026-12-31，W5-05）→ v1.0 第 5 周 W5-01 ~ W5-06 全部完成（测试 280 → 489，含 W5-06 周复盘 `docs/weekly/week5.md` / demo v1 脚本 `docs/demo/README.md` / README 功能清单草稿 / `AGENTS.md` v1.0；第 6 周起进入作品化阶段）（2026-12-31，W5-06）→ v1.1 测试数 489 → 519，新增已知坑：请求参数存 EditorPrefs + `CreateClient`、`DefaultRequestMaxTokens` 命名与请求体 `temperature` 拼接、请求日志首行参数摘要（`FormatRequestParamsLog`）、窗口状态条与参数摘要刷新时机（2026-12-31，W6-01）→ v1.2 测试数 519 → 556，新增已知坑：请求用量记录（usage 优先 / 字符粗估 / 失败记 0）、耗时只在公开 `Send*` 统计（`WithDuration` / `SendChatStreamWithRetryAsync`）、费用估算单价表（非账单）、请求日志 `Logs/ai-assistant-requests.jsonl` 不含 Key、窗口底部用量区固定可见（2027-01-01，W6-02）→ v1.3 第 6 周 W6-03 完成：`README.md` 重写为项目叙事（30 秒看懂 / 4 张实机截图 / 功能清单 14 项 / Mermaid 架构图 / 三步安装 / 4 个示例 / 已知限制 / Roadmap）、新增 `docs/images/` 截图与 `docs/images/README.md`、`docs/practice/W6-03-readme-notes.md`；新增已知坑：README 图片文件名固定并按名引用、README 数字与实现口径一致、架构图用 Mermaid（2027-01-01，W6-03）→ v1.4 第 6 周 W6-04 完成：技术文章掘金发布（规范链接 `/post/7725440102507905051`）、新增 `docs/articles/` 源稿与发布指南、README「技术文章」入口、新增技术文章链接与口径已知坑（2027-01-01，W6-04）。_
