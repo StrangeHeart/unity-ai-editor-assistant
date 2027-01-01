@@ -29,6 +29,11 @@
 | 生成 Editor 脚本（3 个真实需求） | 五项检查全通过，离线编译 **0 error / 0 warning** | `docs/practice/W5-01-gen-script-notes.md` |
 | 自然语言操作场景（5 条真实指令，含模糊指令与错误对象） | **5 / 5** 符合预期（模糊指令直接追问，错误对象如实报错且场景不变） | `docs/practice/W5-05-e2e-failure-notes.md` |
 
+## 发布版本
+
+- **v1.0**（2027-01-01，首个公开版本）：[GitHub Release v1.0](https://github.com/StrangeHeart/unity-ai-editor-assistant/releases/tag/v1.0) · [Release Notes 源稿](docs/release/v1.0.md) · [MIT 许可证](LICENSE) · 556 个 EditMode 测试
+- 仓库已公开：<https://github.com/StrangeHeart/unity-ai-editor-assistant>；demo 视频暂未录制，需要时按 [`docs/demo/README.md`](docs/demo/README.md) 补录
+
 ## 技术文章
 
 - 掘金：《模型只提议，程序做动作：我在 Unity 编辑器里给 AI 装了四道闸门》 → <https://juejin.cn/post/7725440102507905051>（2027-01-01 发布，作者 九思152）
@@ -234,7 +239,7 @@ Console 同步打印 `[AI 助手] 请求用量：…；已追加到请求日志 
 | | 请求用量、费用估算与请求日志（W6-02） | ✅ |
 | | 项目叙事 README、截图与架构图（W6-03） | ✅ |
 | | 发布一篇技术文章（W6-04，掘金：[链接](https://juejin.cn/post/7725440102507905051)） | ✅ |
-| | GitHub Release v1.0 与发布材料（W6-05；[Release Notes](docs/release/v1.0.md)，demo 视频按需补录） | ✅ 2027-01-01 |
+| | GitHub Release v1.0 与发布材料（W6-05；[GitHub Release](https://github.com/StrangeHeart/unity-ai-editor-assistant/releases/tag/v1.0) · [Release Notes](docs/release/v1.0.md)，demo 视频按需补录） | ✅ 2027-01-01 |
 | 第 7 周（加分作品） | AI NPC 对话 Demo | 计划中 |
 | v1.x | 更多编辑器工具与参数类型；工具开关 / 风险分级（只读 / 需确认）；场景快照与一键回滚；用量按天 / 按项目汇总与预算告警；可配置的模型单价表 | 计划中 |
 
