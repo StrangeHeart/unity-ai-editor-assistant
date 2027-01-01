@@ -1,10 +1,52 @@
 # Unity 编辑器 AI 助手（unity-ai-editor-assistant）
 
-在 Unity Editor 中接入大模型（LLM）的编辑器工具：用自然语言完成代码审查、生成 Editor 脚本，并通过 Tool Calling 驱动编辑器操作。
+> **在 Unity 编辑器里，用自然语言完成「审代码 → 写 Editor 脚本 → 改场景」的本地 AI 助手。**
+> 模型只负责提议，动作在本地执行：改场景先弹确认框、每次工具调用一个 Undo 组、失败自动回滚；每次请求的 token、耗时与费用估算在窗口底部可见。
 
-## 功能清单（v1 草稿）
+`Unity 2022.3.17f1c1` · `C# · Editor-only（Assembly-CSharp-Editor）` · `OpenAI 兼容接口（默认 DeepSeek）` · `556 个 EditMode 测试` · `第 6 周 · 作品化中（v1.0 开发中）`
 
-> W5-06 整理的草稿（对应 `54bc03b` / 489 个测试），W6-01 追加第 13 项（对应 `e7b9730` / 519 个测试），W6-02 追加第 14 项（对应 `b4a3b0f` / 556 个测试）；第 6 周 W6-03 写项目叙事时在此基础上补截图、架构图与三步安装说明。
+## 30 秒看懂
+
+| | |
+|---|---|
+| **它是什么** | 一个 Unity 编辑器窗口（菜单 `Window/AI 助手`）：接上任意 OpenAI 兼容接口（默认 DeepSeek），在编辑器里对话提问、审查选中脚本、生成 Editor 工具脚本、用自然语言操作场景，并记录每次请求的用量与费用。 |
+| **给谁用** | Unity 编辑器开发 / 工具开发的学习者；想给 Editor 加 AI 能力、但**不放心让模型直接乱改工程**的团队。 |
+| **解决什么问题** | 网页版聊天看得到代码却碰不到编辑器；全自动 Agent 能改工程却不敢放手。这个项目把模型放进编辑器，并给它套上**四道闸门**，让「AI 能动手」和「工程安全」同时成立。 |
+
+**四道闸门**
+
+1. **只读先审** —— 选中 `.cs` → 带行号全文审查 → 结构化问题卡片（高 / 中 / 低，可点击定位到行）→ 导出 Markdown 报告。不改任何文件。
+2. **生成但不乱写** —— 自然语言需求 → 生成单个 `public class` 的 Editor 脚本（含 `using` 与 `[MenuItem]`）→ 五项静态检查 + 逐行预览；只允许保存到 `Assets/Editor/Generated/{类名}.cs`，保存前必弹确认，**不自动执行**。
+3. **改场景先确认** —— 模型只返回 `tool_calls`（工具名 + 参数），本地弹确认框后才执行；每次调用一个 Undo 组，`Ctrl+Z` 一次撤一个；找不到对象 / 参数非法只报错不改场景，失败 / 异常自动回滚且不留空撤销记录。
+4. **用量透明** —— 每次请求（对话 / 审查 / 生成脚本 / 工具选择 / AI 操作的每轮与总结轮）都记录模型、输入 / 输出 token（优先服务端 `usage`，缺失按字符粗估并标注）、耗时、尝试次数与费用估算；窗口底部固定显示，明细追加到 `Logs/ai-assistant-requests.jsonl`（**不含 API Key / 请求头**）。
+
+**用数字说话（均可复现）**
+
+| 指标 | 结果 | 依据 |
+|---|---|---|
+| EditMode 测试 | **556 / 556 通过**（离线编译 0 warning / 0 error） | Unity Test Runner → EditMode → Run All |
+| 代码审查评测（`BadExample.cs`，26 行 / 4 个埋雷） | 5 轮**每轮 4/4 检出**、行号 **20/20 精确**、**误报 0**、解析降级 0 | `docs/practice/W4-04-eval-record.md` |
+| 生成 Editor 脚本（3 个真实需求） | 五项检查全通过，离线编译 **0 error / 0 warning** | `docs/practice/W5-01-gen-script-notes.md` |
+| 自然语言操作场景（5 条真实指令，含模糊指令与错误对象） | **5 / 5** 符合预期（模糊指令直接追问，错误对象如实报错且场景不变） | `docs/practice/W5-05-e2e-failure-notes.md` |
+
+## 界面截图
+
+> 以下为 Unity 2022.3.17f1c1 实机截图（Windows）；截图里不出现任何 API Key。
+
+![主窗口：审查结果 + 底部请求用量](docs/images/01-main-window.png)
+
+*① 主窗口：顶部状态条（就绪 / 当前参数）+ 审查结果卡片（可点击定位）+ 底部「请求用量与费用估算」。*
+
+| | |
+|---|---|
+| ![确认执行 AI 操作](docs/images/02-tool-confirm.png) | ![执行结果与完成状态](docs/images/03-tool-summary.png) |
+| ② 模型提出工具调用，执行前弹确认框：工具名 + 参数 +「执行后会修改当前场景，可用 Ctrl+Z 撤销」 | ③ 确认后执行：Hierarchy 里名字与 Static 真的改了，输出区给出两次 `set_property` 的执行结果与「AI 操作完成：共 3 轮模型请求，执行 3 个工具调用（可 Ctrl+Z 撤销）」，底部状态行同步显示 |
+
+![脚本生成区](docs/images/04-generate-script.png)
+
+*④ 脚本生成区：类名 / 保存路径 / 五项检查 ✓ / 完整代码预览 /「复制脚本」「保存到 Assets/Editor/Generated」。*
+
+## 功能列表
 
 | # | 功能 | 你能做什么 | 入口 | 状态 |
 |---|---|---|---|---|
@@ -23,58 +65,222 @@
 | 13 | 请求参数与状态提示 | 设置页可改温度（0~2）/ 最大 token（64~8192）/ 超时（1~300 秒），应用后**无需重启即生效**；窗口顶部显示「就绪 / 请求中…（操作）/ 出错：原因」与当前参数摘要；请求日志第一行直接列出生效参数 | 菜单 `Window/AI 助手设置`「请求参数」区；窗口顶部状态条 | ✅ W6-01 |
 | 14 | 请求用量与费用估算 | 每次请求结束记录模型 / 输入·输出 token（优先服务端 `usage`，缺失按字符粗估并标注）/ 耗时（含重试）/ 尝试次数 / 费用估算（DeepSeek 公开价目，仅供参考）；窗口底部固定显示最近一次请求的用量与费用，Console 同步打印；明细以 JSON Lines 追加到 `Logs/ai-assistant-requests.jsonl`（**不含 API Key / 请求头**） | 窗口底部「请求用量与费用估算」区；`Logs/ai-assistant-requests.jsonl` | ✅ W6-02 |
 
-**适用对象**：Unity 编辑器开发 / 工具开发学习者，以及想给 Editor 加 AI 能力但不想让模型直接乱改工程的团队。**仅 Editor 程序集**，不进入 Player 构建。
+## 架构图
 
-**已知限制（草稿）**：只在 Windows + Unity 2022.3.17f1c1 上验证；仅兼容 OpenAI 风格接口（默认 DeepSeek）；工具集目前 4 个且顺序执行，不支持并行调用；生成脚本保存后靠 Unity 刷新编译，不自动执行；代码审查评测基线只覆盖 26 行小文件与单个模型；上下文打包超 8,000 字符只保留开头（截断不报错但有提示）。
+```mermaid
+flowchart LR
+  subgraph UI["窗口层（EditorWindow）"]
+    W["AIAssistantWindow<br/>输入框 · 审查结果 · 脚本生成<br/>工具调用 · 输出区 · 底部用量"]
+    S["AIAssistantSettingsWindow<br/>连接参数 · 请求参数 · Key 操作"]
+  end
 
-**Roadmap（草稿）**：第 6 周——设置页与状态提示、日志 / token 成本估算、项目叙事式 README 与架构图、技术文章、2–3 分钟演示视频与 v1.0 Release；第 7 周——AI NPC 对话 Demo（加分作品）；之后——更多编辑器工具、工具开关、场景快照 / 回滚。
+  subgraph CORE["核心层（Core，纯逻辑可离线测）"]
+    CFG["LLMConfig<br/>Key 三级优先 · 掩码"]
+    RS["LLMRequestSettings<br/>温度 · 最大 token · 超时"]
+    CLIENT["LLMClient<br/>请求体 · SSE · 重试 · 耗时"]
+    PROMPT["Prompt 与解析<br/>SystemPrompt · ContextPacker<br/>审查 / 生成 / 工具 Prompt 与解析器"]
+    TOOLS["工具执行<br/>ToolInvocation 参数校验<br/>ToolExecutor（唯一改场景入口）"]
+    USAGE["请求用量<br/>RequestUsageRecord · RequestCostEstimator<br/>RequestUsageLog · RequestUsageWriter"]
+  end
 
-## 技术栈
+  subgraph STORE["本地存储"]
+    CFGFILE[("%APPDATA%/UnityAiAssistant<br/>ai-assistant.json（仓库外）")]
+    LOGFILE[("Logs/ai-assistant-requests.jsonl<br/>已 gitignore · 不含 Key")]
+    GEN[("Assets/Editor/Generated/类名.cs<br/>确认后写入 · 不自动执行")]
+    PREF[("EditorPrefs<br/>请求参数 · 配置路径")]
+  end
 
-- Unity 2022.3.17f1c1（2D 模板）
-- C#（Editor 程序集）
-- LLM API：兼容 OpenAI 接口的服务（DeepSeek / 通义千问等，第 2 周接入）
+  API(("LLM API<br/>OpenAI 兼容 /chat/completions"))
+  SCENE[("Unity 场景 / 选中脚本")]
+
+  W --> RS
+  W --> CFG
+  S --> CFG
+  S --> RS
+  RS -->|"CreateClient 快照"| CLIENT
+  W --> PROMPT
+  PROMPT --> CLIENT
+  CLIENT -->|"HTTPS / SSE"| API
+  W -->|"用户确认后"| TOOLS
+  TOOLS -->|"Undo 组 / 失败回滚"| SCENE
+  W -->|"保存确认后"| GEN
+  W --> USAGE
+  CLIENT -->|"DurationMilliseconds"| USAGE
+  USAGE --> LOGFILE
+  CFG --> CFGFILE
+  RS --> PREF
+```
+
+**一次「执行 AI 操作」怎么走**：输入自然语言 → `ToolAgentPrompt` + `ToolConversation` 拼多轮 messages（带 4 个工具的 Schema）→ `LLMClient.SendChatWithMessagesAsync`（非流式）→ 模型只返回 `tool_calls` → `ToolInvocation` 校验参数 → **弹确认框** → `ToolExecutor` 在本地执行（每次调用一个 Undo 组，`create_object` / `rename_objects` / `set_property` / `add_component`）→ 结果作为 `tool` 消息回传 → 模型继续调用或输出中文总结（最多 3 轮，到上限强制不带 tools 总结）；全程每次请求结束后 `RecordRequestUsage` 更新窗口底部用量并追加 JSONL。
+
+**分层约束**（详见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)）：
+
+- `Core` 不依赖 `UI`，纯逻辑优先写成可离线单测的静态方法；`UI` 不解析 JSON、不直接改场景。
+- **唯一改场景入口** `ToolExecutor`：必须经确认框、每个调用独立 Undo 组、失败 / 异常回滚。
+- **唯一写用量日志入口** `RequestUsageWriter`：只写统计字段，结构上不持有 Key。
+- 仅 Editor 程序集（`Assets/Editor/` → `Assembly-CSharp-Editor`），不会进入 Player 构建。
+
+## 三步安装与配置
+
+### 第 1 步：拿到工程
+
+```bash
+git clone https://github.com/StrangeHeart/unity-ai-editor-assistant.git
+```
+
+Unity Hub → **Add** → 选择该目录 → 用 **Unity 2022.3.17f1c1** 打开（首次导入约 1–2 分钟）。
+> 如果首次打开时因网络无法解析 `Packages/manifest.json` 里的 Cursor IDE 包（`com.boxqkrtm.ide.cursor`），删掉那一行即可——它只影响用 Cursor 打开脚本，不影响任何功能。
+> 想直接放进自己的工程：把 `Assets/Editor/Core` 与 `Assets/Editor/UI` 两个目录拷进任意 Unity 2022.3 工程即可（只依赖 `UnityEditor` / `UnityEngine`）。
+
+### 第 2 步：配置模型与 Key
+
+打开菜单 `Window/AI 助手设置`：
+
+- **连接参数**：`baseUrl` 默认 `https://api.deepseek.com`，`model` 默认 `deepseek-chat`；换其他 OpenAI 兼容服务只改这两项。
+- **API Key**（三种方式，优先级从高到低）：
+  1. 环境变量 `DEEPSEEK_API_KEY`（本机自用推荐）；
+  2. 设置页输入后点「**临时使用（仅本次会话）**」——只存内存，不写磁盘，脚本重编译后失效；
+  3. 设置页输入后点「**保存到本地配置（仓库外）**」——写入 `%APPDATA%\UnityAiAssistant\ai-assistant.json`，不在仓库内、不会被提交。
+- 界面只显示掩码（`****` + 后 4 位）；配置文件的字段如下（`apiKey` 换成你自己的，**不要提交到 Git**）：
+
+```json
+{
+  "provider": "deepseek",
+  "baseUrl": "https://api.deepseek.com",
+  "model": "deepseek-chat",
+  "apiKey": "<你的 API Key>"
+}
+```
+
+- **请求参数**（可选）：温度 0~2（默认 1.0）、最大 token 64~8192（默认 1024）、超时 1~300 秒（默认 30）；点「应用请求参数」后**无需重启，下一次请求立即生效**。
+
+### 第 3 步：打开窗口开始用
+
+菜单 `Window/AI 助手` → 顶部状态条显示「就绪 · 温度 … · 最大 … tokens · 超时 …s」→ 在输入框提问，或选中脚本后点「审查选中脚本」/「生成脚本」/「执行 AI 操作」。
+想确认环境没问题：`Window → General → Test Runner → EditMode → Run All` 应为 **556 passed**（不需要 Key）。
+
+> 常见问题：开着系统代理时 Unity 请求模型可能报「HTTPS 证书校验失败（Unable to complete SSL connection）」——关掉系统代理 / Clash，让 `api.deepseek.com` 直连即可。
+
+## 使用示例
+
+### 示例 1 · 代码审查：4 个埋雷全部命中
+
+选中 `Assets/Scripts/Test/BadExample.cs`（26 行，内置命名 / 空引用 / 每帧 `new List` / 每帧 `GetComponent` 4 个典型问题）→ 点「审查选中脚本」→ 审查结果区按严重度列出卡片（点卡片或「定位」跳到对应行）→「导出报告 (.md)」写出 `review-report.md`。
+实测 5 轮：每轮 4/4 检出、行号 20/20 精确、误报 0、解析降级 0。
+
+### 示例 2 · 生成 Editor 脚本：从一句话到可编译脚本
+
+输入「写一个批量给选中物体加前缀的编辑器工具」→ 点「生成脚本」→「脚本生成」区给出类名、保存路径（`Assets/Editor/Generated/{类名}.cs`）、五项检查 ✓ 与逐行完整代码 → 点「保存到 Assets/Editor/Generated」→ 确认后落盘并 `AssetDatabase.Refresh()`，**不自动执行**。
+真实试跑：`BatchRenameTool`（89 行）、`CreateCommonFoldersTool`（88 行）、`MissingScriptScanner`（113 行）均五项检查通过、离线编译 0 error / 0 warning。
+
+### 示例 3 · 自然语言改场景：确认后执行，可 Ctrl+Z
+
+场景里放 `Cube`、`Cube (1)`、`Sphere`，输入「给所有 Cube 加 Prop_ 前缀并标记 static」→ 点「执行 AI 操作」：
+
+1. 第 1 轮确认框：`rename_objects {"keyword":"Cube","prefix":"Prop_"}` → 点「执行」→ `Cube` → `Prop_Cube`、`Cube (1)` → `Prop_Cube (1)`；
+2. 第 2 轮确认框：`set_property`（`static = true`）→ 点「执行」→ Static 勾选；
+3. 模型输出 `[AI 总结]`，状态行「AI 操作完成：共 3 轮模型请求，执行 3 个工具调用（可 Ctrl+Z 撤销）」；
+4. 按 `Ctrl+Z` 还原——每次工具调用是一个独立 Undo 组。
+
+护栏实例：输入「把 Wall 的 static 设为 true」（场景里没有 `Wall`）→ 执行返回 `✗ 当前场景中找不到名为「Wall」的物体（未做任何修改）` → 模型如实说明失败，状态行「成功 0 个，失败 1 个，失败调用未修改场景」，场景不变。输入「把场景整理一下」（模糊指令）→ 模型不调用工具、直接请你补充明确信息。
+
+### 示例 4 · 请求用量与费用：窗口底部 + JSONL 日志
+
+每次请求结束后，窗口底部固定显示（数值为示例）：
+
+```text
+最近一次请求：对话 · 模型 deepseek-chat · 耗时 1.23s · 输入 1,422 / 输出 286 / 合计 1,708 tokens（服务端 usage） · 费用约 ¥0.0051
+请求明细追加到 Logs/ai-assistant-requests.jsonl（不记录 API Key / 请求头）。
+```
+
+Console 同步打印 `[AI 助手] 请求用量：…；已追加到请求日志 <项目根>\Logs\ai-assistant-requests.jsonl`。文件每行一条 JSON（示例）：
+
+```json
+{"time":"2027-01-01 19:10:00","scenario":"对话","model":"deepseek-chat","promptTokens":1422,"completionTokens":286,"totalTokens":1708,"tokensEstimated":false,"durationMs":1230,"attempts":1,"success":true,"errorKind":"","costCny":0.005132}
+```
+
+费用按 DeepSeek 公开价目估算（`deepseek-chat` 输入 2 / 输出 8 元每百万 token，`deepseek-reasoner` 4 / 16，未知模型按默认价并标「默认单价」）——**是估算不是账单**；服务端没返回 `usage` 时 token 标「按字符粗估」（2 字符 / token）。
+
+## 测试与质量
+
+- **556 个 EditMode 测试**（`Assets/Tests/Editor/`）：请求体逐字节 JSON 断言、SSE 断行与 `[DONE]` 解析、错误分类与退避重试、Key 三级优先与掩码、审查解析 / 行号定位 / 报告转义、生成脚本五项检查与目录护栏、4 个工具 Schema 与 `tools.json` 逐字符比对、参数校验、真实 `ToolExecutor` 的改名 / 属性 / 组件 / 创建与 Undo 撤销、请求用量 / 费用估算 / 日志落盘（断言 JSON 行不含 `key` / `authorization` / `bearer`）。
+- **真实接口试跑**：代码审查 5 轮 × 4/4；生成脚本 3 个需求；工具选择两轮 5/5；端到端 5 条自然语言指令 5/5。
+- **无头 Unity**：`-batchmode -runTests -testPlatform EditMode` 全量 556/556 通过。
+- 细节与踩坑见 [`docs/practice/`](docs/practice/)，架构与调用流程见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)。
+
+## 已知限制
+
+- **平台**：只在 Windows + Unity 2022.3.17f1c1 上验证过；其他 Unity 版本 / macOS 未测试。
+- **接口**：只支持 OpenAI 风格的 `/chat/completions`（默认 DeepSeek）；流式只用于对话 / 审查 / 生成脚本，工具选择与执行是非流式；其他厂商的工具调用字段兼容性未验证。
+- **工具集**：目前 4 个（`create_object` / `rename_objects` / `set_property` / `add_component`），顺序执行、不支持并行调用；不支持删除物体、复杂预制体实例化；每个任务最多 3 轮工具调用。
+- **生成脚本**：只保存到 `Assets/Editor/Generated/`，不自动执行；编译是否通过靠 Unity 刷新后看 Console；只生成 Editor 脚本，不生成运行时脚本。
+- **代码审查**：评测基线只覆盖 26 行小文件与单个模型（`deepseek-chat`）；审查输入超过 8,000 字符只提示不截断，可能受模型上下文限制；审查项固定为六类，其他维度不保证。
+- **上下文打包**：超过 8,000 字符只保留开头并提示，不会自动分段。
+- **会话**：单窗口单会话，关窗即清空对话（请求日志与生成文件保留）。
+- **费用**：估算值仅供参考、不是账单；单价为代码内常量，缓存命中折扣 / 代理加价不体现。
+- **网络**：不内置代理；系统代理拦截 HTTPS 时可能报证书校验失败。
+- **语言**：界面与 Prompt 均为中文。
+
+## Roadmap
+
+| 版本 / 时间 | 内容 | 状态 |
+|---|---|---|
+| v1.0（第 6 周 · 作品化） | 设置页请求参数与窗口状态条（W6-01） | ✅ |
+| | 请求用量、费用估算与请求日志（W6-02） | ✅ |
+| | 项目叙事 README、截图与架构图（W6-03） | ✅ |
+| | 发布一篇技术文章（W6-04） | ⏳ 待做 |
+| | GitHub Release v1.0 与发布材料（W6-05；demo 视频按需补录） | ⏳ 待做 |
+| 第 7 周（加分作品） | AI NPC 对话 Demo | 计划中 |
+| v1.x | 更多编辑器工具与参数类型；工具开关 / 风险分级（只读 / 需确认）；场景快照与一键回滚；用量按天 / 按项目汇总与预算告警；可配置的模型单价表 | 计划中 |
+
+## 项目文档导航
+
+| 文档 | 内容 |
+|---|---|
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | 从建项到当前的改动时间线、调用流程、每个脚本的职责与维护约定（改代码前先看） |
+| [`docs/practice/`](docs/practice/) | 每个任务的实现记录与实测数据（评测、试跑、踩坑） |
+| [`docs/weekly/`](docs/weekly/) | 第 1 ~ 5 周周复盘 |
+| [`docs/demo/README.md`](docs/demo/README.md) | demo v1 旁白 / 分镜 / 录制清单（视频 12-31 决定暂时跳过，需要时按清单补录） |
+| [`docs/images/`](docs/images/) | README 截图与截图说明（[`docs/images/README.md`](docs/images/README.md)） |
+| [`tools.json`](tools.json) | 4 个编辑器工具的 JSON Schema 导出（与 `EditorToolDefinitions` 逐字符比对） |
+| [`AGENTS.md`](AGENTS.md) | 项目约定 v1.2：环境、命名、红线、验收、已知坑、评测基线 |
 
 ## 目录结构
 
-```
-Assets/              Unity 资源（脚本、场景、编辑器扩展）
-  Editor/Core/        LLMClient、LLMConfig、LLMResult、LLMRequestSettings、RequestUsageRecord、RequestCostEstimator、RequestUsageLog、RequestUsageWriter、SystemPrompt、ContextPacker、ScriptReviewInput、ReviewPrompt、CodeReviewResult、ReviewResultParser、ReviewIssueLocator、ReviewReportBuilder、ReviewReportWriter、ScriptGenerationPrompt、GeneratedScriptResult、GeneratedScriptParser、GeneratedScriptWriter、EditorToolDefinition、EditorToolDefinitions、ToolCall、ToolArguments、ToolInvocation、ToolExecutionResult、ToolConversation、ToolAgentPrompt、ToolExecutor、CodeBlockParser、SseParser、SseDownloadHandler
-  Editor/UI/          AI 助手聊天窗口（含顶部状态条与参数摘要（W6-01）、审查输入区、审查请求、审查结果列表与定位、报告导出与复制、工具调用区（W5-03 仅测试选择 / W5-04 确认后执行 + 结果回传）、脚本生成 / 保存确认与代码预览、代码块渲染与一键复制、底部「已到最底部」提示、底部「请求用量与费用估算」（W6-02））、设置窗口（含请求参数区）
-  Tests/Editor/       EditMode 测试（556 个）
-  Scripts/Test/       BadExample.cs（W4-01 / W4-04 代码审查评测用埋雷脚本，26 行，4 个雷已去掉答案注释）
-  Scenes/             默认场景 SampleScene
-Packages/            包依赖清单（manifest.json）
+```text
+Assets/
+  Editor/
+    Core/            核心逻辑：LLMClient / LLMConfig / LLMRequestSettings / SystemPrompt / ContextPacker / SseParser / SseDownloadHandler / 审查 / 脚本生成 / 工具调用 / 请求用量（可离线单测）
+    UI/              AIAssistantWindow（主窗口） / AIAssistantSettingsWindow（设置）
+  Tests/Editor/      556 个 EditMode 测试
+  Scripts/Test/      BadExample.cs（代码审查评测用的 26 行埋雷脚本）
+  Scenes/            SampleScene
+Packages/            依赖清单（Unity 2022.3.17f1c1，2D 模板）
 ProjectSettings/     Unity 工程设置
-docs/ARCHITECTURE.md 项目说明与架构（时间线 / 调用流程 / 每个脚本说明 / 扩展约定）
-docs/weekly/         周复盘（week1.md ~ week5.md）
-docs/demo/           W5-06 demo v1 脚本、分镜与录制清单（视频 demo-v1.mp4 12-31 决定暂时跳过，需要时按清单录制）
-docs/practice/       练习与审查记录
-.cursorignore        Cursor 索引排除 Unity 生成目录与工程文件
-.gitignore           忽略 Library/Temp/Logs/UserSettings 等本机缓存
-AGENTS.md            项目约定 v1.2（AI 协作前必读）
-tools.json           W5-03 工具 Schema 导出（4 个编辑器工具，缩进版，单测逐字符比对防漂移）
+docs/                架构文档 / 周复盘 / 练习记录 / demo 脚本 / README 截图
+tools.json           4 个编辑器工具的 JSON Schema
+AGENTS.md            项目约定
+README.md            本文件
 ```
 
-## 打开方式
+## 开发与协作约定
 
-Unity Hub → Projects → Add → 选择本目录（或在 `F:\Projects\unity-ai-editor-assistant` 中打开）。
-编辑器版本：**2022.3.17f1c1**。
+- `Library/`、`Temp/`、`Logs/`、`UserSettings/` 等本机目录不入库；`review-report*.md`、`Assets/Editor/Generated/` 为运行产物，已在 `.gitignore`。
+- **任何 API Key / Token / 本地密钥文件不得提交**；Key 永不进入请求日志与用量记录。
+- 改动后跑全量 EditMode 测试（556 个）；改审查 Prompt / 解析器 / 模型 / `max_tokens` 后，按 `AGENTS.md` §9 用 `BadExample.cs` 复跑 5 次评测。
+- 完整规范见 [`AGENTS.md`](AGENTS.md)；架构与调用链见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)。
 
-## 开发约定
+## 学习背景与进度
 
-- `Library/`、`Temp/`、`Logs/`、`UserSettings/` 不提交，由 Unity 自动生成。
-- 任何 API Key、Token、本地密钥文件不得提交到仓库（已在 `.gitignore` 中忽略 `.env`、`*.env`、`secrets/`）。
-- 每次提交粒度 = 一个完整任务；改代码前先 commit，方便回滚与 diff 审查。
-- 完整的命名规范、目录边界、红线与验收标准见 [`AGENTS.md`](AGENTS.md)。
-- 项目从建项以来的改动、代码调用流程与每个脚本的说明见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)；每次任务收尾同步更新。
+本项目是 8 周「Unity × AI」学习计划的主作品（2026-12-16 ~ 2027-02-09）：
 
-## 学习进度
+| 周 | 主题 | 状态 | 复盘 |
+|---|---|---|---|
+| 第 1 周 | 工具与规范就位，跑通第一个 LLM 请求 | ✅ 6/6 | [`week1.md`](docs/weekly/week1.md) |
+| 第 2 周 | 编辑器里发出第一个 LLM 请求（最小闭环，40 测试） | ✅ 6/6 | [`week2.md`](docs/weekly/week2.md) |
+| 第 3 周 | 流式输出 + 上下文打包（116 测试） | ✅ 6/6 | [`week3.md`](docs/weekly/week3.md) |
+| 第 4 周 | 代码审查（280 测试） | ✅ 6/6 | [`week4.md`](docs/weekly/week4.md) |
+| 第 5 周 | 生成 Editor 脚本 + Tool Calling（489 测试） | ✅ 6/6 | [`week5.md`](docs/weekly/week5.md) |
+| 第 6 周 | 作品化：设置页 / 用量与成本 / README / 技术文章 / Release（556 测试） | 🔄 进行中 3/6 | 收尾后补 `week6.md` |
 
-本项目对应 8 周「Unity × AI」学习计划（2026-12-16 ~ 2027-02-09），
-**第 1、2 周已完成（12-22 提前收官）**：编辑器内已跑通「提问 → 请求 → 回复 / 可读报错 / 可取消 / Key 安全存储」的最小闭环。
-**第 3 周已完成（2026-12-25 ~ 12-26 提前完成，6/6）**：W3-01 接入 SSE 流式输出（回复逐字显示），W3-02「停止」主按钮（点击后中止请求、保留已输出内容、可再次发送），W3-03 System Prompt 与固定输出结构（`## 结论` → `## 代码` → `## 注意事项`，窗口开关可做有无对比，对比记录见 `docs/practice/W3-03-system-prompt-compare.md`），W3-04 上下文打包（选中 `.cs` 脚本后按 8,000 字符预算截断并拼到问题前，窗口显示字符 / token 估算与截断提示，实测记录见 `docs/practice/W3-04-context-pack-notes.md`），W3-05 输出区代码块渲染与一键复制（` ``` ` 代码块带 helpBox、等宽自动折行与标题栏，「复制代码」只复制正文不含围栏、按钮短暂显示「已复制 ✓」，记录见 `docs/practice/W3-05-code-block-notes.md`），W3-06 第 3 周复盘 `docs/weekly/week3.md` 与 `AGENTS.md` v0.3（已知坑补充 SSE 断行 / 空闲超时 / 上下文截断 / 嵌套 ScrollView 样式警告等）。
-**第 4 周已完成（代码审查，2026-12-29 提前完成，6/6）**：W4-01 审查输入准备——窗口「审查输入」区随选中显示 `.cs` 文件名 / 总行数 / 字符数 / 带行号后 token 估算，可折叠预览前 10 行带行号文本（每行 `N | 原文`）；操作栏「审查选中脚本」按钮或菜单 `Tools/AI 助手/审查选中脚本` 读取全文（不截断，超 8,000 字符仅提示），记录见 `docs/practice/W4-01-review-input-notes.md`；`Assets/Scripts/Test/BadExample.cs` 已埋好 4 个雷作为评测素材（注释标「雷 N」，发给模型前需去掉）。W4-02 审查 Prompt 与输出 Schema——「审查选中脚本」升级为**真实审查请求**：固定六类审查项（GC/内存、空引用、性能、命名与可读性、Unity 生命周期、热更边界）的审查专用 System Prompt（不受「使用 System Prompt」开关影响），要求返回纯 JSON 数组 `line / severity / issue / suggestion`（最多 8 条，无问题 `[]`）；`ReviewResultParser` 容错解析（剥围栏与说明文字、逐条校验跳过非法条目、`severity` 别名归一、行号越界提示），成功输出 `共 N 条问题（高 X / 中 Y / 低 Z）` 并缓存结果，失败**降级为纯文本**并保留原始回复，记录见 `docs/practice/W4-02-review-prompt-notes.md`。W4-03 审查结果列表 UI 与定位——窗口「审查结果」区把问题按严重度排序展示为可点击卡片（`【高】第 N 行 / 问题 / 建议`），点击卡片或「定位」用 `AssetDatabase.OpenAsset` 打开外部脚本编辑器跳到对应行（越界钳制到最后一行并提示，打开失败把 `路径:行号` 写入剪贴板兜底），「复制」把「路径:行号 + 严重度 + 问题 + 建议」写入剪贴板；降级 / 0 条 / 审查中各有提示，记录见 `docs/practice/W4-03-review-list-notes.md`。W4-04 埋雷脚本评测——去掉 `BadExample.cs` 的答案注释（26 行、4 雷：`_target` 未判空 L14、每帧 `new List` L16、每帧 `GetComponent` L19、`public float moveSpeed` L8），用同一套审查 Prompt + 解析器对干净脚本跑 5 次真实审查：4/4 雷每轮全检出（平均检出率 100%、行号 100% 精确）、误报 0、额外合理建议 1 条、解析降级 0，记录见 `docs/practice/W4-04-eval-record.md`；W4-05 导出审查报告与问题清单——结果列表下方新增「导出报告 (.md)」「复制报告」「复制问题清单」，报告（概览 + 问题清单表 + 逐条修复前后对比）写到项目根目录 `review-report-yyyyMMdd-HHmmss.md` 与固定名 `review-report.md`（UTF-8 无 BOM，产物已 `.gitignore`），`复制报告` / `复制问题清单` 一键写剪贴板，记录见 `docs/practice/W4-05-export-report-notes.md`；W4-06 第 4 周复盘——`docs/weekly/week4.md`（5 轮评测 4/4 雷全检出、检出率 100%、行号 100%、误报 0、测试 116 → 280）与 `AGENTS.md` v0.4（新增 §9 评测基线与 W4 已知坑）。**280 个 EditMode 测试全绿**。
-**第 5 周已完成（脚本生成 + Tool Calling，2026-12-30 ~ 12-31 提前完成，6/6）**：W5-01 自然语言生成 Editor 脚本（3 个真实需求全部五项检查通过、离线编译 0/0；截断 / 大括号不配平判失败）、W5-02 保存确认与目录护栏（只允许 `Assets/Editor/Generated/{类名}.cs`，确认后落盘并刷新编译，不自动执行）、W5-03 4 个编辑器工具的中文 Schema 与 `tools.json`（真实接口两轮 5/5 返回预期 tool call）、W5-04 本地工具执行器与多轮回调（确认框 → 执行 → 结果回传 → 最多 3 轮后强制总结，每次调用一个 Undo 组；真实接口 3 轮跑通）、W5-05 端到端 5 条自然语言指令试跑 **5/5**（含模糊指令直接追问、错误对象如实报错不改场景）+ 失败护栏（失败 / 异常回滚 Undo 组、失败不留空记录、状态行标出成功 / 失败个数）+ `ToolExecutorTests` 18 个（测试 280 → **489**）、W5-06 第 5 周复盘 `docs/weekly/week5.md`、demo v1 脚本与录制清单 `docs/demo/README.md`、本「功能清单（v1 草稿）」、`AGENTS.md` v1.0。各任务细节与实测见 `docs/practice/W5-01-gen-script-notes.md` ~ `W5-05-e2e-failure-notes.md`，调用流程见 `docs/ARCHITECTURE.md` §6.15 ~ §6.18。**489 个 EditMode 测试全绿**。
-**第 6 周进行中（作品化，2026-12-31 开工）**：W6-01 设置页请求参数与窗口状态条——设置页新增温度 / 最大 token / 超时三项请求参数（存 `EditorPrefs`，应用后**无需重启即生效**），窗口顶部新增「就绪 / 请求中…（操作）/ 出错：原因」状态条与当前参数摘要，五条请求链路统一经 `LLMRequestSettings.CreateClient` 创建客户端，请求日志第一行直接列出生效参数（`temperature=…，max_tokens=…，超时=…s`）；测试 489 → **519**（`LLMRequestSettingsTests` 11 + `LLMClientTests` +14 + `AIAssistantWindowTests` +5）。细节见 `docs/practice/W6-01-request-settings-notes.md`，调用流程见 `docs/ARCHITECTURE.md` §6.19。
-**第 6 周进行中（续）**：W6-02 请求用量统计、费用估算与请求日志——每次请求（对话 / 审查 / 生成脚本 / 工具选择 / AI 操作的每一轮与总结轮）记录模型、输入 / 输出 token（优先服务端 `usage`，缺失按字符粗估并标注）、耗时（含重试）、尝试次数与费用估算（`RequestCostEstimator` 按 DeepSeek 公开价目：`deepseek-chat` 2 / 8、`deepseek-reasoner` 4 / 16 元每百万 token，未知模型默认价）；窗口底部固定显示「请求用量与费用估算」（最近一次请求的耗时 / token / 费用约 ¥x，不再滚动滚走），Console 打印 `[AI 助手] 请求用量：…`，每条记录以 JSON Lines 追加到 `Logs/ai-assistant-requests.jsonl`（已 gitignore，**不含 API Key / 请求头**）；测试 519 → **556**（`RequestUsageLogTests` 26 + `RequestUsageWriterTests` 9 + `LLMClientTests` +2）。细节见 `docs/practice/W6-02-usage-cost-notes.md`，调用流程见 `docs/ARCHITECTURE.md` §6.20。**556 个 EditMode 测试全绿**。
+各任务的实现细节与踩坑记录在 [`docs/practice/`](docs/practice/)，架构与调用流程见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)。
