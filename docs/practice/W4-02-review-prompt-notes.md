@@ -22,7 +22,7 @@ W4-01 已经把选中的 `.cs` 转成「带行号的全文」；W4-02 要让模�
 | `FieldLine / FieldSeverity / FieldIssue / FieldSuggestion` | Schema 字段名常量（解析器与 Prompt 共用，避免两边写错） |
 | `SampleOutput` | 一条**不涉及项目答案**的示例（防提示泄漏，不指向 BadExample 的 4 个雷） |
 | `System` | 审查专用 System Prompt（1,145 字符）：角色 → 六类审查项 → 硬约束（只报有把握 / 必须引用左侧行号 / severity 只能是高·中·低 / 按严重度排序 / 各 ≤ 80 字 / 不猜上下文）→ 输出格式（只输出一个 JSON 数组，不包围栏、不解释；无问题输出 `[]`） |
-| `BuildUserMessage(input)` | 拼 user message：`请审查下面的 Unity C# 脚本（共 N 行）。每行左侧的 \`N | \` 是行号……` + `文件：{AssetPath}` + 带行号全文（不截断）；`input == null` 抛 `ArgumentNullException` |
+| `BuildUserMessage(input)` | 拼 user message：`请审查下面的 Unity C# 脚本（共 N 行）。每行左侧的 `N \| ` 是行号……` + `文件：{AssetPath}` + 带行号全文（不截断）；`input == null` 抛 `ArgumentNullException` |
 
 > 与 `SystemPrompt` 的关系：普通问答用三节 Markdown（结论 / 代码 / 注意事项），与审查要的「纯 JSON 数组」格式冲突，所以审查**单独一套 Prompt**，**不受窗口「使用 System Prompt」开关影响**。
 
