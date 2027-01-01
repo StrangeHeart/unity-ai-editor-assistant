@@ -56,6 +56,10 @@ namespace UnityAiAssistant.Editor.UI
     /// W6-01 起窗口顶部显示状态条（就绪 / 请求中…（当前操作）/ 出错：原因）与当前生效参数（模型 · 温度 · 最大 token · 超时）；
     /// 所有请求改为通过 <see cref="LLMRequestSettings.CreateClient"/> 创建客户端，改设置后下一次请求立即生效；
     /// 生成脚本请求的 max_tokens 取「设置的最大 token」与 <see cref="ScriptGenerationPrompt.MaxTokens"/> 的较大值，避免长脚本被截断。
+    /// W6-02 起每次请求（对话 / 审查 / 生成脚本 / 工具选择 / AI 操作的每一轮）结束后记录用量：模型、输入 / 输出 token
+    /// （优先用服务端 usage，缺失时按字符粗估）、耗时（<see cref="LLMResult.DurationMilliseconds"/>）、尝试次数与费用估算；
+    /// 窗口底部固定显示最近一次请求的摘要（耗时 / token / 费用估算），Console 打印同一摘要，并把每条记录追加到
+    /// `Logs/ai-assistant-requests.jsonl`（只含统计字段，不记录 API Key 与请求头）。
     /// </summary>
     public class AIAssistantWindow : EditorWindow
     {
@@ -220,6 +224,9 @@ namespace UnityAiAssistant.Editor.UI
         /// <summary>W6-01：顶部参数摘要（模型 · 温度 · 最大 token · 超时）；在 OnEnable / OnFocus 刷新，避免 OnGUI 每帧读配置。</summary>
         private string _headerConfigSummary = string.Empty;
 
+        /// <summary>W6-02：最近一次请求的用量摘要（耗时 · 输入 / 输出 token · 费用估算），显示在窗口底部；空表示尚无请求。</summary>
+        private string _lastUsageSummary = string.Empty;
+
         /// <summary>「点击停止 → 请求真正结束」的计时器，仅用于 Console 日志验证 1 秒内结束。</summary>
         private System.Diagnostics.Stopwatch _stopStopwatch;
 
@@ -279,6 +286,9 @@ namespace UnityAiAssistant.Editor.UI
             DrawOutputArea();
 
             EditorGUILayout.EndScrollView();
+
+            // W6-02：窗口底部固定显示最近一次请求的耗时 / token / 费用估算（放在外层滚动之外，始终可见）。
+            DrawUsageFooter();
         }
 
         private void OnEnable()
@@ -525,6 +535,8 @@ namespace UnityAiAssistant.Editor.UI
                     return; // 窗口在等待期间被关闭
                 }
 
+                // W6-02：先记录本次请求的用量（耗时 / token / 费用估算 + 追加日志），再更新状态条与输出区。
+                RecordRequestUsage(UsageScenario.Review, config.Model, result, userMessage, result.Content);
                 ApplyResultHeaderStatus(result);
                 string separator = receivedAnyDelta ? "\n" : string.Empty;
 
@@ -1578,6 +1590,8 @@ namespace UnityAiAssistant.Editor.UI
                     return; // 窗口在等待期间被关闭
                 }
 
+                // W6-02：先记录本次请求的用量（耗时 / token / 费用估算 + 追加日志），再更新状态条与输出区。
+                RecordRequestUsage(UsageScenario.GenerateScript, config.Model, result, userMessage, result.Content);
                 ApplyResultHeaderStatus(result);
                 string separator = receivedAnyDelta ? "\n" : string.Empty;
 
@@ -1730,6 +1744,8 @@ namespace UnityAiAssistant.Editor.UI
                     return; // 窗口在等待期间被关闭
                 }
 
+                // W6-02：先记录本次请求的用量（耗时 / token / 费用估算 + 追加日志），再更新状态条与结果区。
+                RecordRequestUsage(UsageScenario.ToolSelect, config.Model, result, instruction, result.Content);
                 ApplyResultHeaderStatus(result);
                 if (result.IsSuccess)
                 {
@@ -1874,8 +1890,9 @@ namespace UnityAiAssistant.Editor.UI
                     Debug.Log(ToolAgentPrompt.FormatRoundRequestLog(round, conversation.MessageCount));
                     Repaint();
 
+                    string roundMessages = conversation.ToMessagesJson();
                     LLMResult result = await client.SendChatWithMessagesAsync(
-                        conversation.ToMessagesJson(),
+                        roundMessages,
                         _requestCts.Token,
                         toolsJson);
 
@@ -1883,6 +1900,9 @@ namespace UnityAiAssistant.Editor.UI
                     {
                         return; // 窗口在等待期间被关闭
                     }
+
+                    // W6-02：AI 操作的每一轮请求都单独记一条用量（场景 = AI 操作），窗口底部显示最近一轮。
+                    RecordRequestUsage(UsageScenario.ToolOperation, config.Model, result, roundMessages, result.Content);
 
                     if (!result.IsSuccess)
                     {
@@ -1993,8 +2013,9 @@ namespace UnityAiAssistant.Editor.UI
 
                     round++;
                     string summarySystem = ToolAgentPrompt.SystemPrompt + "\n" + ToolAgentPrompt.SummaryInstruction;
+                    string summaryMessages = conversation.ToMessagesJson(summarySystem);
                     LLMResult summary = await client.SendChatWithMessagesAsync(
-                        conversation.ToMessagesJson(summarySystem),
+                        summaryMessages,
                         _requestCts.Token,
                         toolsJson: null);
 
@@ -2003,6 +2024,8 @@ namespace UnityAiAssistant.Editor.UI
                         return;
                     }
 
+                    // W6-02：达到轮次上限后的强制总结轮也记一条用量。
+                    RecordRequestUsage(UsageScenario.ToolOperation, config.Model, summary, summaryMessages, summary.Content);
                     ApplyResultHeaderStatus(summary);
                     if (summary.IsSuccess)
                     {
@@ -2084,6 +2107,52 @@ namespace UnityAiAssistant.Editor.UI
             _lastReviewExportStatus = null;
             _copiedExportKind = CopiedExportNone;
             _copiedExportFlashUntil = 0;
+        }
+
+        /// <summary>
+        /// W6-02：记录一次请求的用量——更新窗口底部摘要，并在 Console 打印同一摘要；
+        /// 同时把记录追加到 `Logs/ai-assistant-requests.jsonl`（只含模型 / token / 耗时 / 尝试次数 / 成功与否 / 错误类别 / 费用估算，
+        /// **不含 API Key 与请求头**）。日志写入失败只打 Warning，不影响请求结果。
+        /// </summary>
+        private void RecordRequestUsage(UsageScenario scenario, string model, LLMResult result, string requestText, string completionText)
+        {
+            if (result == null)
+            {
+                return;
+            }
+
+            RequestUsageRecord record = RequestUsageRecord.Create(scenario, model, result, requestText, completionText, DateTime.Now);
+            _lastUsageSummary = RequestUsageLog.FormatSummary(record);
+
+            string logPath;
+            string writeError;
+            RequestUsageWriter.TryAppend(Application.dataPath, record, out logPath, out writeError);
+
+            string consoleLog = RequestUsageLog.FormatConsoleLog(record, logPath, writeError);
+            if (string.IsNullOrEmpty(writeError))
+            {
+                Debug.Log(consoleLog);
+            }
+            else
+            {
+                Debug.LogWarning(consoleLog);
+            }
+        }
+
+        /// <summary>
+        /// W6-02：窗口底部的「请求用量与费用估算」——显示最近一次请求的耗时、输入 / 输出 token 与费用估算（没有请求时显示占位说明），
+        /// 并提示请求明细追加到 Logs/ai-assistant-requests.jsonl（不记录 API Key / 请求头）。
+        /// </summary>
+        private void DrawUsageFooter()
+        {
+            EditorGUILayout.Space(4f);
+            using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
+            {
+                EditorGUILayout.LabelField("请求用量与费用估算", EditorStyles.boldLabel);
+                string summary = string.IsNullOrEmpty(_lastUsageSummary) ? RequestUsageLog.EmptySummary : _lastUsageSummary;
+                EditorGUILayout.LabelField(summary, EditorStyles.wordWrappedMiniLabel);
+                EditorGUILayout.LabelField(RequestUsageWriter.HintText, EditorStyles.wordWrappedMiniLabel);
+            }
         }
 
         private void DrawOutputArea()
@@ -2627,7 +2696,8 @@ namespace UnityAiAssistant.Editor.UI
                     return; // 窗口在等待期间被关闭
                 }
 
-                // 已输出过内容时先换行再写状态，否则紧随问题下一行写，避免多出空行。
+                // W6-02：先记录本次请求的用量（耗时 / token / 费用估算 + 追加日志），再更新状态条与输出区。
+                RecordRequestUsage(UsageScenario.Chat, config.Model, result, prompt, result.Content);
                 ApplyResultHeaderStatus(result);
                 string separator = receivedAnyDelta ? "\n" : string.Empty;
 

@@ -57,6 +57,12 @@ namespace UnityAiAssistant.Editor.Core
         /// <summary>本次调用共尝试了几次（1 表示首次即成功或未重试）。</summary>
         public int Attempts { get; private set; }
 
+        /// <summary>
+        /// W6-02：本次 Send* 调用从开始到返回的总耗时（毫秒，含重试与退避等待）；未测量（如配置无效 / 未发请求）时为 0。
+        /// 仅用于窗口的「最近一次请求」耗时 / 费用估算与请求日志，不参与业务逻辑。
+        /// </summary>
+        public long DurationMilliseconds { get; private set; }
+
         private LLMResult()
         {
         }
@@ -136,7 +142,29 @@ namespace UnityAiAssistant.Editor.Core
                 PromptTokens = PromptTokens,
                 CompletionTokens = CompletionTokens,
                 TotalTokens = TotalTokens,
-                Attempts = attempts
+                Attempts = attempts,
+                DurationMilliseconds = DurationMilliseconds
+            };
+        }
+
+        /// <summary>W6-02：返回一份仅更新耗时的副本（负数按 0 处理）；不改变其它字段。</summary>
+        internal LLMResult WithDuration(long durationMilliseconds)
+        {
+            return new LLMResult
+            {
+                IsSuccess = IsSuccess,
+                Kind = Kind,
+                Content = Content,
+                ErrorMessage = ErrorMessage,
+                StatusCode = StatusCode,
+                RawBody = RawBody,
+                FinishReason = FinishReason,
+                ToolCalls = ToolCalls,
+                PromptTokens = PromptTokens,
+                CompletionTokens = CompletionTokens,
+                TotalTokens = TotalTokens,
+                Attempts = Attempts,
+                DurationMilliseconds = Math.Max(0, durationMilliseconds)
             };
         }
     }

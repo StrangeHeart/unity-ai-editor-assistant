@@ -40,6 +40,8 @@ namespace UnityAiAssistant.Editor.Core
     /// - W6-01：支持请求参数 temperature 与默认 max_tokens：构造函数可传入可选的 temperature（0~2，传 null 时请求体不带
     ///   temperature 字段，与旧版逐字节一致）与 defaultMaxTokens；三个 Send* 方法不显式传 maxTokens（或传 0）时使用
     ///   defaultMaxTokens。窗口通过 <see cref="LLMRequestSettings.CreateClient"/> 创建客户端，改设置后下一次请求立即生效。
+    /// - W6-02：三个 Send* 把从发出到返回的总耗时（毫秒，含重试与退避等待）写入
+    ///   <see cref="LLMResult.DurationMilliseconds"/>，供窗口的请求用量 / 费用估算与日志使用；请求体、响应解析与错误分类不变。
     /// </summary>
     public sealed class LLMClient
     {
@@ -142,7 +144,9 @@ namespace UnityAiAssistant.Editor.Core
             string toolsLog = string.IsNullOrWhiteSpace(toolsJson) ? string.Empty : $"，已附带工具定义（{toolsJson.Trim().Length} 字符）";
             Debug.Log($"{LogPrefix} POST {url}（{FormatRequestParamsLog(_temperature, _defaultMaxTokens, _timeoutSeconds)}，{DescribeSystemPrompt(systemPrompt)}{toolsLog}）\n请求体: {requestJson}");
 
-            return await SendRequestWithRetryAsync(url, requestJson, cancellationToken);
+            System.Diagnostics.Stopwatch stopwatch = System.Diagnostics.Stopwatch.StartNew();
+            LLMResult result = await SendRequestWithRetryAsync(url, requestJson, cancellationToken);
+            return result.WithDuration(stopwatch.ElapsedMilliseconds);
         }
 
         /// <summary>
@@ -192,7 +196,9 @@ namespace UnityAiAssistant.Editor.Core
                 : $"，已附带工具定义（{toolsJson.Trim().Length} 字符）";
             Debug.Log($"{LogPrefix} POST {url}（多轮消息，{FormatRequestParamsLog(_temperature, effectiveMaxTokens, _timeoutSeconds)}{toolsLog}）\n请求体: {requestJson}");
 
-            return await SendRequestWithRetryAsync(url, requestJson, cancellationToken);
+            System.Diagnostics.Stopwatch stopwatch = System.Diagnostics.Stopwatch.StartNew();
+            LLMResult result = await SendRequestWithRetryAsync(url, requestJson, cancellationToken);
+            return result.WithDuration(stopwatch.ElapsedMilliseconds);
         }
 
         /// <summary>
@@ -304,6 +310,18 @@ namespace UnityAiAssistant.Editor.Core
             string url = _config.ChatCompletionsUrl;
             Debug.Log($"{LogPrefix} POST {url}（流式，{FormatRequestParamsLog(_temperature, effectiveMaxTokens, _timeoutSeconds)}，{DescribeSystemPrompt(systemPrompt)}）\n请求体: {requestJson}");
 
+            // W6-02：耗时覆盖整个 SendChatStreamAsync（含重试与退避等待），通过 LLMResult.DurationMilliseconds 交给窗口记用量。
+            System.Diagnostics.Stopwatch stopwatch = System.Diagnostics.Stopwatch.StartNew();
+            LLMResult result = await SendChatStreamWithRetryAsync(url, requestJson, onDelta, cancellationToken);
+            return result.WithDuration(stopwatch.ElapsedMilliseconds);
+        }
+
+        /// <summary>
+        /// W6-02：流式请求的重试循环（从 <see cref="SendChatStreamAsync"/> 抽出，让耗时统计只在公开入口做一次）。
+        /// 只有在尚未向界面输出任何内容前失败才重试；已输出后直接返回失败，避免半截回答重复。
+        /// </summary>
+        private async Task<LLMResult> SendChatStreamWithRetryAsync(string url, string requestJson, Action<string> onDelta, CancellationToken cancellationToken)
+        {
             int totalAttempts = _maxRetries + 1;
             LLMResult lastResult = null;
 

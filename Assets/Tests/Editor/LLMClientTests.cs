@@ -515,5 +515,34 @@ namespace UnityAiAssistant.Editor.Tests
                 "temperature=未设置，max_tokens=1024，超时=30s",
                 LLMClient.FormatRequestParamsLog(null, 1024, 30));
         }
+
+        // ---------- W6-02：请求耗时（DurationMilliseconds） ----------
+
+        [Test]
+        public void WithDuration_SetsDurationAndClampsNegativeToZero()
+        {
+            LLMResult result = LLMResult.Success("ok", 10, 20, 30, "{}");
+            Assert.AreEqual(0, result.DurationMilliseconds);
+
+            LLMResult timed = result.WithDuration(1234);
+            Assert.AreEqual(1234, timed.DurationMilliseconds);
+            Assert.IsTrue(timed.IsSuccess);
+            Assert.AreEqual(10, timed.PromptTokens);
+            Assert.AreEqual(20, timed.CompletionTokens);
+            Assert.AreEqual(30, timed.TotalTokens);
+
+            Assert.AreEqual(0, result.WithDuration(-5).DurationMilliseconds);
+        }
+
+        [Test]
+        public void WithAttempts_KeepsDurationMilliseconds()
+        {
+            LLMResult timed = LLMResult.Success("ok", 10, 20, 30, "{}").WithDuration(450);
+
+            LLMResult retried = timed.WithAttempts(2);
+
+            Assert.AreEqual(2, retried.Attempts);
+            Assert.AreEqual(450, retried.DurationMilliseconds);
+        }
     }
 }
