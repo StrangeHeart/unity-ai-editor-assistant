@@ -1,7 +1,7 @@
 # 项目说明与架构（从建项到当前）
 
 > 仓库：`unity-ai-editor-assistant`  
-> 最后更新：2027-01-01 ｜ 对应代码状态：`b4a3b0f` ｜ 阶段：第 6 周进行中（W6-01 ~ W6-05 完成，v1.0 已发布；共 556 个测试；第 1 ~ 5 周全部完成）  
+> 最后更新：2027-01-01 ｜ 对应代码状态：`b4a3b0f` ｜ 阶段：第 6 周完成（W6-01 ~ W6-06 完成，v1.0 已发布；共 556 个测试；第 1 ~ 6 周全部完成）  
 > 维护约定：本文档只写**已经发生的事实**；每次任务收尾按 [§9 维护清单](#9-如何扩展本文档维护约定) 补充。新增/修改脚本、调用链、配置项、错误类型后必须同步本文件。
 
 ## 目录
@@ -40,7 +40,7 @@
 
 **是什么**：在 Unity Editor 中接入大模型（LLM）的编辑器工具。已实现「在编辑器窗口里向 DeepSeek（OpenAI 兼容接口）流式提问并显示回复」「代码审查（选中脚本 → 结构化问题列表 → 点击定位 → 导出报告）」「自然语言生成 Editor 脚本（W5-01 生成 → 校验 → 显示 → 复制；W5-02 保存确认 → 目录护栏 → 写入 `Assets/Editor/Generated/` → 刷新编译）」三个闭环，以及 Tool Calling 全链路（W5-03 工具 Schema 与 `tool_calls` 解析；W5-04 确认后由本地执行器改场景 → 结果回传模型 → 多轮直到总结；W5-05 端到端 5 条指令试跑与失败护栏：模糊指令不猜不调工具、失败调用回滚 Undo 组、状态行标出成功 / 失败个数）。
 
-**当前能力（截至 2027-01-01，第 6 周进行中：W6-01 ~ W6-05 完成，功能到 W5-05 + W6-01 ~ W6-05 用量 / README / 技术文章 / v1.0 发布；第 5 周 W5-06 完成周复盘 / demo v1 脚本 / README 功能清单草稿）**：
+**当前能力（截至 2027-01-01，第 6 周完成：W6-01 ~ W6-06 完成，功能到 W5-05 + W6-01 ~ W6-05 用量 / README / 技术文章 / v1.0 发布；W6-06 完成第 6 周复盘与发布数据；第 1 ~ 6 周全部完成，共 556 个测试）**：
 
 - 菜单 `Window/AI 助手` 打开聊天窗口：输入问题 → **流式**请求（SSE，`stream:true`）→ 回复逐块追加显示 → 结束显示 token 用量；非流式 `SendChatAsync` 仍保留可用。
 - **System Prompt 与固定输出结构**（W3-03）：请求默认带 `SystemPrompt.Default`（角色「Unity 资深工具工程师」+ 回答范围 + 硬约束 + 固定三节「`## 结论` → `## 代码`（` ```csharp ` 代码块）→ `## 注意事项`」）；窗口开关可关闭做对比（默认开启并持久化）；成功后 Console 打印结构检查结果。
@@ -61,6 +61,7 @@
 - **项目叙事 README 与实机截图**（W6-03）：仓库 `README.md` 重写为面向陌生人的项目叙事——一句话定位 + 「30 秒看懂」（是什么 / 给谁用 / 解决什么问题、四道闸门、四个可复现数字）→ 4 张 Unity 实机截图（`docs/images/01-main-window.png` 审查结果 + 底部用量、`02-tool-confirm.png` 确认框、`03-tool-summary.png` 执行后 Hierarchy / Inspector、两次 `set_property` 的 ✓ 结果与「AI 操作完成：共 3 轮模型请求，执行 3 个工具调用（可 Ctrl+Z 撤销）」、`04-generate-script.png` 脚本生成区）→ 功能清单 14 项（能做 / 入口 / 状态）→ Mermaid 架构图（窗口层 / 核心层 / 本地存储 / 外部节点）与「一次执行 AI 操作怎么走」→ 三步安装与配置（含拷 `Assets/Editor` 到已有工程）→ 4 个使用示例（审查 4 雷全中 / 生成脚本 / 确认后改场景 + 失败护栏 / 用量与 JSONL 日志）→ 测试与质量 → 10 条已知限制 → Roadmap → 文档导航 / 目录结构 / 开发约定 → 6 行学习进度；截图统一放 `docs/images/`，说明（每张画面、截法与脱敏要求）在 `docs/images/README.md`；本任务纯文档、无代码改动，测试仍为 556。
 - **技术文章（掘金）**（W6-04）：2027-01-01 约 21:00 在掘金发布《模型只提议，程序做动作：我在 Unity 编辑器里给 AI 装了四道闸门》<https://juejin.cn/post/7725440102507905051>（作者 九思152；5 节：为什么做 / 架构三个唯一入口 / SSE 字节级难点 / Tool Calling 安全闭环 / 评测·用量与收获；约 1,926 汉字，配 2 张实机截图 01 / 03）；正文源稿 `docs/articles/w6-04-technical-article.md`、发布指南 `docs/articles/w6-04-publish-guide.md`（标题 / 摘要 / 标签 / 配图上传表 / 三平台步骤 / 检查清单），实现记录 `docs/practice/W6-04-article-notes.md`；README 增加「技术文章」入口，Roadmap W6-04 ✅、学习进度 4/6；纯文档、无代码改动，测试仍为 556。注意 `/spost/…` 是分享短链（404），规范链接一律用 `/post/…`；仓库已于 W6-05 转公开，文末 GitHub 链接对读者生效。
 - **v1.0 发布与开源**（W6-05）：2027-01-01 打 tag `v1.0`、补 MIT `LICENSE` 与发布说明 `docs/release/v1.0.md`（GitHub Release 正文源稿：能做什么 / 四道闸门 / 556 测试等数字 / 三步上手 / 里程碑 / 已知限制），仓库由 private 转为 public 并发布 GitHub Release v1.0；仓库转公开是九思确认后执行，转公开前扫描密钥 / 本机路径 / 大文件；演示视频 W6-05 复核仍暂不录（按 `docs/demo/README.md` 需要时补录，不阻塞 v1.0）；无代码改动，测试仍为 556。
+- **第 6 周复盘与发布数据**（W6-06）：`docs/weekly/week6.md`（第 1 ~ 6 周复盘齐全）记录 W6-01 ~ W6-06 产出与提交、量化数据（测试 489 → 519 → 556；代码提交 `e7b9730` +890 / −32、`b4a3b0f` +1,339 / −6；README 304 行 / 38 个本地链接 / 4 张截图；文章约 1,926 汉字；`docs/release/v1.0.md` 4,226 字符）、3 条收获、12 条卡点、发布数据快照（截至 2027-01-01 21:30：仓库 public / MIT、star 0 / fork 0 / watch 0 / open issue 0、1,830 KB / 210 个入库文件、68 次提交、Release v1.0 id `506495973`、traffic 浏览 1 次 / clone 0、掘金阅读数前台不显示待九思后台补录）、24h / 72h 观察口径与阈值、第 7 周决定（九思 2027-01-01 21:30 确认按原计划做 AI NPC 对话 Demo，备选方案保留触发条件）、验收对照；`README.md` 学习进度 6/6 与 Roadmap W6-06、`docs/weekly/` 导航；`AGENTS.md` 升 v1.6（验收项「写周复盘时」+ 已知坑「周复盘与发布数据口径」）；Excel「进度复盘」第 9 行写入最大收获 / 主要卡点 / 下周调整；无代码改动，测试仍为 556。
 - 失败可读：超时 / 网络 / 401 / 402 / 429 / 5xx / 解析失败 / 未配置 / 取消，分类给出中文提示。
 - 自动重试：对临时性错误按 1s、2s 退避重试，最多重试 2 次（共 3 次尝试）；流式下只在**尚未输出任何内容前**失败才重试。
 - 请求可停止：请求中主按钮变为「停止」，点击后下一帧中止 UnityWebRequest 并保留已输出内容，按钮恢复后可立即再次发送；关闭窗口自动取消。
@@ -79,7 +80,7 @@
 | 测试 | Unity Test Framework 1.1.33，EditMode 测试 |
 | 依赖说明 | `com.boxqkrtm.ide.cursor`（Cursor 集成，生成 `.slnx` + SDK-style `.csproj`）；`.cursorignore` 排除 Unity 生成目录 |
 
-**红线与规范**：见仓库根目录 [`AGENTS.md`](../AGENTS.md)（当前 v1.5）。本文档不重复红线全文，只在涉及脚本时提示注意点。
+**红线与规范**：见仓库根目录 [`AGENTS.md`](../AGENTS.md)（当前 v1.6）。本文档不重复红线全文，只在涉及脚本时提示注意点。
 
 ---
 
@@ -160,7 +161,7 @@ unity-ai-editor-assistant/
 ├─ ProjectSettings/                 # Unity 工程设置（按红线不随意修改）
 ├─ docs/
 │  ├─ ARCHITECTURE.md               # 本文档：项目说明与架构
-│  ├─ weekly/                       # 周复盘：_template.md、week1.md、week2.md、week3.md、week4.md、week5.md
+│  ├─ weekly/                       # 周复盘：_template.md、week1.md、week2.md、week3.md、week4.md、week5.md、week6.md
 │  ├─ demo/                         # W5-06 demo v1 脚本 / 分镜 / 录制清单（README.md；视频 demo-v1.mp4 12-31 决定暂时跳过，需要时按清单录制）
 │  ├─ images/                       # W6-03 README 实机截图：README.md（截图清单与脱敏要求）+ 01-main-window.png / 02-tool-confirm.png / 03-tool-summary.png / 04-generate-script.png
 │  ├─ articles/                     # W6-04 技术文章：w6-04-technical-article.md（正文源稿，5 节 / 约 1,926 汉字）+ w6-04-publish-guide.md（标题 / 摘要 / 配图上传表 / 三平台步骤 / 检查清单）
@@ -193,8 +194,8 @@ unity-ai-editor-assistant/
 │     ├─ W6-04-article-notes.md         # W6-04 技术文章：源稿 5 节结构、掘金发布（规范链接 / 2 张配图）、字数与数字核对、设计取舍
 │     └─ W6-05-release-notes.md         # W6-05 v1.0 发布：发布材料（LICENSE / Release Notes）、tag、转公开、GitHub Release 与验证
 ├─ LICENSE                          # MIT 许可证（W6-05）
-├─ AGENTS.md                        # 项目约定 v1.5（AI 协作前必读；§9 评测基线）
-├─ README.md                        # 仓库说明与入口（W6-03 项目叙事：30 秒看懂 / 实机截图 / 功能清单 14 项 / Mermaid 架构图 / 三步安装 / 4 个示例 / 已知限制 / Roadmap；W6-04 技术文章入口；W6-05 许可证与 v1.0 发布入口）
+├─ AGENTS.md                        # 项目约定 v1.6（AI 协作前必读；§9 评测基线）
+├─ README.md                        # 仓库说明与入口（W6-03 项目叙事：30 秒看懂 / 实机截图 / 功能清单 14 项 / Mermaid 架构图 / 三步安装 / 4 个示例 / 已知限制 / Roadmap；W6-04 技术文章入口；W6-05 许可证与 v1.0 发布入口；W6-06 学习进度 6/6）
 ├─ tools.json                       # W5-03：4 个工具 Schema 的缩进版导出（由 EditorToolDefinitions.BuildToolsJsonFileContent 生成，单测比对防漂移）
 ├─ .gitignore                       # 忽略 Library/Temp/Logs/UserSettings 等与导出 / 生成产物
 └─ .cursorignore                    # 让 Cursor 索引时跳过 Unity 生成目录与工程文件
@@ -207,7 +208,7 @@ unity-ai-editor-assistant/
 ## 4. 改动时间线（从建项开始）
 
 > 日期均为**实际提交日期**（与八周计划表里的「计划周日期」不同：第 2 周提前在 12-21 ~ 12-22 完成）。  
-> 统计：截至 `b675f0e` 共 67 次提交（git 实际计数；第 1 周 8 次 + 第 2 周前环境准备 3 次 + 第 2 周 10 次 + 文档与口径 2 次 + W3-01 2 次 + W3-02 2 次 + W3-03 2 次 + W3-04 2 次 + W3-05 2 次 + W3-06 1 次 + W4-01 2 次 + W4-02 2 次 + W4-03 2 次 + W4-04 2 次 + W4-05 2 次 + W4-06 2 次 + W4-06 收尾 1 次 + W4-06 统计收尾 1 次 + W5-01 1 次 + W5-01 文档同步 1 次 + W5-02 1 次 + W5-02 文档同步 1 次 + W5-03 1 次 + W5-03 文档同步 1 次 + W5-04 1 次 + W5-04 文档同步 1 次 + W5-05 1 次 + W5-05 文档同步 1 次 + W5-06 文档 1 次（`1b2d2bd`）+ W6-01 1 次 + W6-01 文档 1 次（`be14e0f`）+ W5-06 demo 跳过文档 1 次（`849ee06`）+ W6-02 1 次（`b4a3b0f`），明细合计 60 次、另 3 次为早期明细遗漏；另有 W6-02 文档 `939a890` 与 W6-03 文档 `5498522` 各 1 次、W6-04 文档 `220df76` 1 次、W6-05 发布材料 `b675f0e` 1 次，以 git 计数 67 次为准；W6-05 回填提交（本次）另计。
+> 统计：截至 `6cfe5c0` 共 68 次提交（git 实际计数；第 1 周 8 次 + 第 2 周前环境准备 3 次 + 第 2 周 10 次 + 文档与口径 2 次 + W3-01 2 次 + W3-02 2 次 + W3-03 2 次 + W3-04 2 次 + W3-05 2 次 + W3-06 1 次 + W4-01 2 次 + W4-02 2 次 + W4-03 2 次 + W4-04 2 次 + W4-05 2 次 + W4-06 2 次 + W4-06 收尾 1 次 + W4-06 统计收尾 1 次 + W5-01 1 次 + W5-01 文档同步 1 次 + W5-02 1 次 + W5-02 文档同步 1 次 + W5-03 1 次 + W5-03 文档同步 1 次 + W5-04 1 次 + W5-04 文档同步 1 次 + W5-05 1 次 + W5-05 文档同步 1 次 + W5-06 文档 1 次（`1b2d2bd`）+ W6-01 1 次 + W6-01 文档 1 次（`be14e0f`）+ W5-06 demo 跳过文档 1 次（`849ee06`）+ W6-02 1 次（`b4a3b0f`），明细合计 60 次、另 3 次为早期明细遗漏；另有 W6-02 文档 `939a890` 与 W6-03 文档 `5498522` 各 1 次、W6-04 文档 `220df76` 1 次、W6-05 发布材料 `b675f0e` 1 次，合计 67 次；加 W6-05 回填提交 `6cfe5c0` 1 次，以 git 计数 68 次为准；W6-06 文档提交（本次）另计，含本次共 69 次。
 
 ### 4.1 总览
 
@@ -220,7 +221,7 @@ unity-ai-editor-assistant/
 | 第 3 周（交互升级，完成） | 2026-12-25 ~ 12-26 | 11 | W3-01 SSE 流式输出（`SseParser`、`SseDownloadHandler`、`SendChatStreamAsync`、逐字显示，测试 40 → 53）；W3-02 停止按钮与请求取消（主按钮「发送 / 停止 / 正在停止…」切换、停止耗时日志，测试 53 → 60）；W3-03 System Prompt 与固定输出结构（`SystemPrompt` 常量 + 请求体 system 消息 + 窗口开关与结构检查，测试 60 → 69）；W3-04 上下文打包（`ContextPacker` 读取选中脚本、8k 预算截断 + 换行回退、token 粗估、拼到 user message 前、窗口状态提示与截断警告，测试 69 → 96）；W3-05 代码块渲染与一键复制（`CodeBlockParser` 围栏分段、等宽自动折行 + helpBox + 标题栏 + 复制按钮、未闭合块可复制，测试 96 → 116）；W3-06 第 3 周复盘 `docs/weekly/week3.md` 与 `AGENTS.md` v0.3 |
 | 第 4 周（代码审查，完成） | 2026-12-29 | 13 | W4-01 审查输入准备（`ScriptReviewInput` 读取选中 `.cs` 全文、行号前缀文本、行数与字符统计、窗口「审查输入」区与「审查选中脚本」按钮 / 菜单入口、`ContextPacker` 抽共用读取、`BadExample.cs` 埋雷素材，测试 116 → 146）；W4-02 审查 Prompt 与输出 Schema（`ReviewPrompt` 六类审查项 + JSON 数组 Schema、`CodeReviewResult` / `ReviewSeverity` 归一与排序、`ReviewResultParser` 容错解析与失败降级、窗口接入审查请求与统计日志，测试 146 → 211）；W4-03 审查结果列表 UI 与定位（`ReviewIssueLocator` 行号钳制 + 卡片 / 剪贴板 / 日志文案 + `AssetDatabase.OpenAsset` 跳行、窗口「审查结果」区可点击卡片 + 定位 / 复制 + 降级 / 0 条 / 审查中状态，测试 211 → 247）；W4-04 埋雷脚本评测（`BadExample.cs` 去掉答案注释，5 次审查 4/4 雷全检出、平均检出率 100%、误报 0、行号 100%、记录 `W4-04-eval-record.md`）；W4-05 导出审查报告与问题清单（`ReviewReportBuilder` / `ReviewReportWriter`、窗口「导出报告 (.md)」「复制报告」「复制问题清单」、测试 247 → 280）；W4-06 第 4 周复盘（`docs/weekly/week4.md` 量化数据 + `AGENTS.md` v0.4 新增 §9 评测基线与已知坑）；W4-06 收尾（`e831318` 补全 §4.7 第 4 周 7 条文档 / 复盘提交行、校正 4 条提交时间并更新进度标记） |
 | 第 5 周（脚本生成 + Tool Calling，完成） | 2026-12-29 ~ 12-31 | 11 | W4-06 统计收尾（`068d0f6` 对齐提交数统计、补全第 3 周 6 条缺失提交与「文档与口径」记录）；W5-01 自然语言生成 Editor 脚本（`ScriptGenerationPrompt` / `GeneratedScriptResult` / `GeneratedScriptParser`、`LLMResult.FinishReason` 与 `SendChatStreamAsync` 的 `maxTokens`、窗口「生成脚本」按钮与「脚本生成」结果区（类名 / 保存路径 / 五项检查 / 逐行代码预览 / 复制脚本 / 同名提醒）、`finish_reason=length` 与大括号不配平判失败，测试 280 → 339）；W5-01 文档同步（`923c481`：ARCHITECTURE / 练习记录 / README / `AGENTS.md` v0.5）；W5-02 生成脚本保存与目录护栏（`GeneratedScriptWriter` 两道目录护栏 + 覆盖保护、窗口「保存到 Assets/Editor/Generated」与确认框、`SaveGeneratedScript`、`GeneratedScriptParser` 文案更新；同时修正窗口顶部说明折叠 + 外层滚动 + 输出区固定高度与「已到最底部」提示，测试 339 → 361）；W5-03 工具 Schema 与 `tool_calls` 解析（`EditorToolDefinition` / `EditorToolDefinitions` / `ToolCall`、仓库根 `tools.json`、`LLMClient` 支持 `tools` / `tool_choice` 并解析 `tool_calls`、窗口「工具调用（只选择，不执行）」区与「测试工具选择」按钮，测试 361 → 411）；W5-04 本地工具执行器与多轮回调（`ToolArguments` / `ToolInvocation` / `ToolExecutionResult` / `ToolConversation` / `ToolAgentPrompt` / `ToolExecutor`、`LLMClient.SendChatWithMessagesAsync` 与 `BuildMessagesRequestBody`、窗口「执行 AI 操作」确认框 + 多轮循环 + 结果回传 + 最多 3 轮后强制总结，测试 411 → 469）；W5-04 文档同步（`b105251`：ARCHITECTURE / 练习记录 / README / `AGENTS.md` v0.8）；W5-05 端到端测试与失败护栏（`ToolAgentPrompt` 模糊指令护栏 + 完成文案失败计数、`ToolExecutor` 失败 / 异常回滚 Undo 组与 `tag` 预校验、`ToolExecutorTests` 18 个真实调用执行器，测试 469 → 489）；W5-05 文档同步（`54bc03b`：ARCHITECTURE / 练习记录 / README / `AGENTS.md` v0.9）；W5-06 第 5 周复盘（`docs/weekly/week5.md`、`docs/demo/README.md` demo v1 脚本与录制清单、`README.md` 功能清单 v1 草稿、`AGENTS.md` v1.0；本次 W5-06 文档提交不计入本行提交数） |
-| 第 6 周（作品化，进行中） | 2026-12-31 ~ 2027-01-01 | 2 | W6-01 设置页请求参数与窗口状态条（`LLMRequestSettings`：EditorPrefs 存温度 / 最大 token / 超时 + 钳制 + `CreateClient`；`LLMClient` 可选 `temperature` / `defaultMaxTokens`、请求日志首行参数摘要；设置页请求参数区；窗口顶部状态条与参数摘要；测试 489 → 519）；W6-02 请求用量统计、费用估算与请求日志（`RequestUsageRecord` / `RequestCostEstimator` / `RequestUsageLog` / `RequestUsageWriter`：优先服务端 usage、缺失按字符粗估、按 DeepSeek 公开价目估算费用、追加写 `Logs/ai-assistant-requests.jsonl` 且不含 Key；`LLMResult.DurationMilliseconds` 与 `WithDuration`、`LLMClient` 三个 `Send*` 记录总耗时（流式重试循环抽成 `SendChatStreamWithRetryAsync`）；窗口底部固定显示最近一次请求的耗时 / token / 费用估算，五条链路 6 处调用 `RecordRequestUsage`；测试 519 → 556）；W6-03 项目叙事 README 与实机截图（仓库 `README.md` 重写为 30 秒看懂 / 4 张实机截图 / 功能清单 14 项 / Mermaid 架构图 / 三步安装 / 4 个示例 / 已知限制 / Roadmap；新增 `docs/images/` 4 张截图与 `docs/images/README.md`、`docs/practice/W6-03-readme-notes.md`；无代码改动，测试仍 556；W6-04 技术文章（掘金发布《模型只提议，程序做动作：我在 Unity 编辑器里给 AI 装了四道闸门》<https://juejin.cn/post/7725440102507905051>；新增 `docs/articles/` 源稿与发布指南、`docs/practice/W6-04-article-notes.md`；README / ARCHITECTURE / AGENTS v1.4 同步；无代码改动，测试仍 556；W6-01 文档、W5-06 demo 跳过文档、W6-02 文档、W6-03 文档与 W6-04 文档提交均不计入本行提交数）；W6-05 v1.0 发布（新增 MIT `LICENSE` 与 `docs/release/v1.0.md` Release Notes 源稿、打 tag `v1.0`、仓库转公开并发布 GitHub Release；演示视频暂不录；无代码改动，测试仍 556；发布提交不计入本行提交数） |
+| 第 6 周（作品化，完成） | 2026-12-31 ~ 2027-01-01 | 10 | W6-01 设置页请求参数与窗口状态条（`LLMRequestSettings`：EditorPrefs 存温度 / 最大 token / 超时 + 钳制 + `CreateClient`；`LLMClient` 可选 `temperature` / `defaultMaxTokens`、请求日志首行参数摘要；设置页请求参数区；窗口顶部状态条与参数摘要；测试 489 → 519）；W6-02 请求用量统计、费用估算与请求日志（`RequestUsageRecord` / `RequestCostEstimator` / `RequestUsageLog` / `RequestUsageWriter`：优先服务端 usage、缺失按字符粗估、按 DeepSeek 公开价目估算费用、追加写 `Logs/ai-assistant-requests.jsonl` 且不含 Key；`LLMResult.DurationMilliseconds` 与 `WithDuration`、`LLMClient` 三个 `Send*` 记录总耗时（流式重试循环抽成 `SendChatStreamWithRetryAsync`）；窗口底部固定显示最近一次请求的耗时 / token / 费用估算，五条链路 6 处调用 `RecordRequestUsage`；测试 519 → 556）；W6-03 项目叙事 README 与实机截图（仓库 `README.md` 重写为 30 秒看懂 / 4 张实机截图 / 功能清单 14 项 / Mermaid 架构图 / 三步安装 / 4 个示例 / 已知限制 / Roadmap；新增 `docs/images/` 4 张截图与 `docs/images/README.md`、`docs/practice/W6-03-readme-notes.md`；无代码改动，测试仍 556；W6-04 技术文章（掘金发布《模型只提议，程序做动作：我在 Unity 编辑器里给 AI 装了四道闸门》<https://juejin.cn/post/7725440102507905051>；新增 `docs/articles/` 源稿与发布指南、`docs/practice/W6-04-article-notes.md`；README / ARCHITECTURE / AGENTS v1.4 同步；无代码改动，测试仍 556；W6-01 文档、W5-06 demo 跳过文档、W6-02 文档、W6-03 文档与 W6-04 文档提交均不计入本行提交数）；W6-05 v1.0 发布（新增 MIT `LICENSE` 与 `docs/release/v1.0.md` Release Notes 源稿、打 tag `v1.0`、仓库转公开并发布 GitHub Release；演示视频暂不录；无代码改动，测试仍 556）；W6-06 第 6 周复盘（新增 `docs/weekly/week6.md`：发布数据快照 + 24h / 72h 观察口径 + 第 7 周决定「按原计划做 AI NPC 对话 Demo」；`README.md` 学习进度 6/6、`AGENTS.md` v1.6、`docs/ARCHITECTURE.md` 同步；无代码改动，测试仍 556）；本行 10 次 = W6-01 2 + W5-06 收尾 1 + W6-02 2 + W6-03 1 + W6-04 1 + W6-05 2 + W6-06 1） |
 
 ### 4.2 建项与第 1 周（2026-12-17 ~ 12-19）
 
@@ -347,6 +348,7 @@ unity-ai-editor-assistant/
 | `939a890` | 01-01 19:30 | W6-02 文档 | 同步 W6-02 文档：`docs/ARCHITECTURE.md`（头部 / §2 / §3 / §4 统计截至 `b4a3b0f` 共 63 次提交 / §4.1 / §4.9 / §5 / §6.20 / §7.1 ~ §7.7 / §7.35 ~ §7.38 / §8.1 / §8.3 / §10.1）、新建 `docs/practice/W6-02-usage-cost-notes.md`、`README.md`（功能清单第 14 项 / 556 测试 / 第 6 周 2/6）、`AGENTS.md` v1.2（新增 5 条 W6-02 已知坑：请求用量记录调用、耗时只在公开 `Send*` 统计、费用估算不是账单、请求日志 `Logs/` 不含密钥、窗口底部摘要固定可见） | `docs/ARCHITECTURE.md`、`docs/practice/W6-02-usage-cost-notes.md`、`README.md`、`AGENTS.md` |
 | `b675f0e` | 01-01 21:20 | W6-05 发布材料 | 新增 MIT `LICENSE`（Copyright (c) 2027 StrangeHeart）与 `docs/release/v1.0.md`（GitHub Release 正文源稿，4,226 字符：能做什么 / 四道闸门 / 4 个可复现数字 / 三步上手 / 里程碑 / 已知限制 / 文档，链接用 GitHub 绝对地址）；`README.md`（版本行 v1.0 · MIT、Roadmap W6-05 ✅、文档导航加 `docs/release/v1.0.md` 与 `LICENSE`、目录结构加 `LICENSE`、新增「许可证」节、学习进度 5/6）；`AGENTS.md` v1.5（目录树 / 验收项「发版 / 改发布材料」/ 已知坑「发版与 Release」）；`docs/demo/README.md`（W6-05 复核仍不录）；`docs/ARCHITECTURE.md` 同步（头部 / §2 / §3 / §4 统计 / §4.1）；`docs/practice/W4-02-review-prompt-notes.md` 与 ARCHITECTURE 清理 3 处转义反引号残留；打 annotated tag `v1.0` 并转公开、发布 GitHub Release v1.0（id `506495973`）；无代码改动，测试仍 556 | `LICENSE`、`docs/release/v1.0.md`、`README.md`、`AGENTS.md`、`docs/demo/README.md`、`docs/ARCHITECTURE.md`、`docs/practice/W4-02-review-prompt-notes.md` |
 | `5498522` | 01-01 19:55 | W6-03 文档 | 重写项目叙事 `README.md`（30 秒看懂 / 四道闸门 / 4 个可复现数字 / 4 张实机截图 / 功能清单 14 项 / Mermaid 架构图 / 三步安装与配置 / 4 个使用示例 / 10 条已知限制 / Roadmap / 文档导航 / 6 行学习进度）；新增 `docs/images/` 4 张实机截图（`01-main-window.png` / `02-tool-confirm.png` / `03-tool-summary.png` / `04-generate-script.png`）与 `docs/images/README.md`、`docs/practice/W6-03-readme-notes.md`；`docs/ARCHITECTURE.md` 同步（头部 / §2 / §3 / §4 / §4.1 / §4.9 补 `939a890` 行 + W6-03 阶段小结 / §10.1）；`AGENTS.md` v1.3（+3 条已知坑：README 图片命名固定按名引用、README 数字口径一致、架构图用 Mermaid） | `README.md`、`docs/ARCHITECTURE.md`、`docs/images/`（4 张 PNG + `README.md`）、`docs/practice/W6-03-readme-notes.md`、`AGENTS.md` |
+| `本次 W6-06` | 01-01 21:45 | W6-06 文档 | 新增 `docs/weekly/week6.md`（第 6 周复盘：W6-01 ~ W6-06 产出与提交、关键数字、3 条收获、12 条卡点、发布数据快照（截至 2027-01-01 21:30：public / MIT、star 0 / fork 0 / watch 0 / open issue 0、1,830 KB / 210 文件、68 次提交、Release v1.0 id `506495973`、traffic 浏览 1 次 / clone 0、掘金阅读数待后台补录）、24h / 72h 观察口径、第 7 周决定「按原计划做 AI NPC 对话 Demo」与备选触发条件、验收对照）；`README.md`（学习进度 6/6、Roadmap W6-06、`docs/weekly/` 导航、第 7 周计划行）；`AGENTS.md` v1.6（目录树 / 验收项「写周复盘时」/ 已知坑「周复盘与发布数据口径」）；`docs/ARCHITECTURE.md` 同步（头部 / §2 / §3 / §4 / §4.1 / §4.9 / §10.1）；Excel「进度复盘」第 9 行写入（最大收获 227 字 / 主要卡点 221 字 / 下周调整 179 字，行高调为 384）；无代码改动，测试仍 556 | `docs/weekly/week6.md`、`README.md`、`AGENTS.md`、`docs/ARCHITECTURE.md` |
 
 **W6-01 阶段小结**：第 6 周从「功能能用」进入「可配置、状态可见」。请求参数（温度 / 最大 token / 超时）不再写死——存 `EditorPrefs`、设置页可改、每次请求前 `CreateClient` 重新读取快照，改完不重启不重编译即生效；窗口顶部状态条统一承接五条请求链路的「就绪 / 请求中…（操作）/ 出错：原因」，并显示当前生效参数。验收时发现「Console 看不到 `"max_tokens":2048` / `"temperature":0.5`」并非代码丢参数，而是这两个字段位于长请求体（System Prompt 在前）的末尾、不展开滚动看不到：补充 `FormatRequestParamsLog` 把生效参数放到日志第一行，并新增设置 → 客户端 → 请求体的链路测试锁定；无头 Unity 验证 519/519 passed。W6-01 完成时测试 **519 个**；`AGENTS.md` 升 v1.1。
 
@@ -357,6 +359,8 @@ unity-ai-editor-assistant/
 **W6-04 阶段小结**：第 6 周第四项把作品从仓库推到公开平台。先在 `docs/articles/w6-04-technical-article.md` 写正文源稿（5 节：为什么做 / 架构的三个唯一入口 / SSE 字节级难点 / Tool Calling 确认与回滚闭环 / 评测、用量与三句收获；约 1,926 汉字，落在 1500–2500 字区间），配 3 张实机截图引用与 1 个架构代码块，并写 `docs/articles/w6-04-publish-guide.md`（主 / 备选标题、88 字摘要、标签、配图上传表、掘金 / 知乎 / 公众号步骤、发布前检查清单）。九思于 2027-01-01 约 21:00 在掘金发布《模型只提议，程序做动作：我在 Unity 编辑器里给 AI 装了四道闸门》<https://juejin.cn/post/7725440102507905051>；页面实际配图 2 张（01 主窗口 / 03 执行结果），草稿中的 02 确认框图未上传，满足验收「配 2 张图」；九思给的 `/spost/…` 是分享短链（桌面浏览器 404），规范链接为 `/post/7725440102507905051`，回填一律用后者。校验：正文数字与 README / `docs/practice/` 一致（556 测试、4 雷 5 轮 4/4、行号 20/20、误报 0、3 个生成脚本 89 / 88 / 113 行编译 0/0、单价 chat 2/8 与 reasoner 4/16）；规范链接可正常访问；无 Key / 本机路径入文；无代码改动，测试仍为 **556 个**。`AGENTS.md` 升 v1.4（新增技术文章链接与数字口径已知坑）。仓库已于 W6-05 转公开，文章文末 GitHub 链接对读者生效。
 
 **W6-05 阶段小结**：第 6 周第五项把作品变成「公开可访问的 v1.0」，演示视频按九思决定暂不录。转公开前先做发布前扫描（`sk-` 密钥、本机路径、邮箱 0 命中；入库二进制仅 `docs/images/` 4 张截图；`Logs/` 等运行产物未入库），并清理文档里 3 处转义反引号残留。新增 MIT `LICENSE` 与 `docs/release/v1.0.md`（GitHub Release 正文源稿，4,226 字符；链接全部用 GitHub 绝对地址与 `raw.githubusercontent.com/.../v1.0/...` 图片），`README.md` 增加发布版本入口 / 许可证节与 5/6 进度，`AGENTS.md` 升 v1.5（发版验收项与「发版与 Release」已知坑）。发布：`b675f0e`（tag `v1.0` 指向它）推送 `main`，annotated tag `v1.0` 推送；九思确认「转公开并发布 Release」「MIT」后调用 GitHub REST API 把仓库改为 public 并创建 Release（id `506495973`，`2027-01-01T13:20:59Z` 发布，正文与源稿逐字符一致 4,226 / 4,226），未登录访问仓库首页 / Release / LICENSE / raw README / raw 图片 / raw 发布说明均 200，`v1.0` 是唯一发布 tag。无代码改动，测试仍为 **556 个**；演示视频暂缓（按 `docs/demo/README.md` 需要时补录，不移动 tag）。
+
+**W6-06 阶段小结**：第 6 周最后一项把「作品化」收口成一份带数据的复盘。`docs/weekly/week6.md` 按 `_template.md` + `week5.md` 格式记录 W6-01 ~ W6-06 的产出与提交（本周 10 次提交，截至 `6cfe5c0` 共 68 次、含本次 69 次）、关键数字（测试 489 → 519 → 556、5 个新 Core 脚本、README 304 行 / 38 个本地链接、文章约 1,926 汉字、Release Notes 4,226 字符）、3 条收获、12 条卡点与解决、下周调整（3 条可执行）、验收对照；新增 §8 发布数据、反馈与第 7 周决定：数据快照截至 2027-01-01 21:30（仓库 public / MIT、star 0 / fork 0 / watch 0 / open issue 0、1,830 KB / 210 个文件、68 次提交、Release v1.0 id `506495973`、traffic 浏览 1 次 / clone 0、掘金阅读 / 点赞 / 收藏 / 评论前台不显示、待九思在创作中心 24h 后补录），明确「发布约 30 分钟 0 数据是样本不足，不是结论」，定下 24h / 72h 观察节点与阈值；九思 2027-01-01 21:30 确认**第 7 周按原计划做 AI NPC 对话 Demo**（备选方案保留触发条件：W7-01 ~ W7-03 自测未过验收线或连续两天无推进则止损转作品集 + STAR 话术 + 投递）。同步 `README.md`（学习进度 6/6、Roadmap W6-06、`docs/weekly/` 导航）、`AGENTS.md` 升 v1.6（验收项「写周复盘时」+ 已知坑「周复盘与发布数据口径」）、`docs/ARCHITECTURE.md`；Excel「进度复盘」第 9 行写入第 6 周最大收获 / 主要卡点 / 下周调整。第 1 ~ 6 周累计 36/36；无代码改动，测试仍为 **556 个**。
 
 ---
 
@@ -3235,14 +3239,15 @@ data: [DONE]
 
 | 文档 | 内容 |
 |---|---|
-| [`README.md`](../README.md) | 仓库入口（W6-03 项目叙事：30 秒看懂 / 四道闸门 / 可复现数字 / 4 张实机截图 / 功能清单 14 项 / Mermaid 架构图 / 三步安装与配置 / 4 个使用示例 / 已知限制 / Roadmap；W6-04 新增「技术文章」入口；W6-05 新增「发布版本」入口、许可证节与 v1.0 链接） |
+| [`README.md`](../README.md) | 仓库入口（W6-03 项目叙事：30 秒看懂 / 四道闸门 / 可复现数字 / 4 张实机截图 / 功能清单 14 项 / Mermaid 架构图 / 三步安装与配置 / 4 个使用示例 / 已知限制 / Roadmap；W6-04 新增「技术文章」入口；W6-05 新增「发布版本」入口、许可证节与 v1.0 链接；W6-06 学习进度 6/6） |
 | [`docs/images/README.md`](images/README.md) | W6-03 README 截图清单：`01-main-window.png` ~ `04-generate-script.png` 4 张实机截图的尺寸、画面、截法与脱敏要求（同名覆盖替换） |
-| [`AGENTS.md`](../AGENTS.md) | 项目约定 v1.5：环境、命名、红线、验收、已知坑、§9 评测基线（第 6 周 W6-01 ~ W6-05） |
+| [`AGENTS.md`](../AGENTS.md) | 项目约定 v1.6：环境、命名、红线、验收、已知坑、§9 评测基线（第 6 周 W6-01 ~ W6-06） |
 | [`docs/weekly/week1.md`](weekly/week1.md) | 第 1 周复盘（工具与规范就位） |
 | [`docs/weekly/week2.md`](weekly/week2.md) | 第 2 周复盘（最小闭环，40 测试） |
 | [`docs/weekly/week3.md`](weekly/week3.md) | 第 3 周复盘（流式输出 + 上下文打包 + 代码块复制，116 测试） |
 | [`docs/weekly/week4.md`](weekly/week4.md) | 第 4 周复盘（代码审查：4 雷 5 次全检出 / 行号 100% / 误报 0，测试 116 → 280） |
 | [`docs/weekly/week5.md`](weekly/week5.md) | 第 5 周复盘（生成 Editor 脚本 + Tool Calling：5 条指令 5/5、3 个生成脚本编译 0/0、测试 280 → 489） |
+| [`docs/weekly/week6.md`](weekly/week6.md) | 第 6 周复盘（作品化：设置页 / 用量与成本 / README / 技术文章 / v1.0 发布；发布数据快照 + 第 7 周决定：按原计划做 AI NPC 对话 Demo；测试 489 → 556） |
 | [`docs/demo/README.md`](demo/README.md) | W5-06 demo v1 脚本、分镜与录制清单（60–90 秒；视频 `demo-v1.mp4` 12-31 决定暂时跳过，W6-05 复核仍不录，需要时按清单录制） |
 | [`docs/practice/W2-05-review.md`](practice/W2-05-review.md) | W2-05 代码审查记录（13 条 → 采纳 5 / 不采纳 8） |
 | [`docs/practice/W1-05-api-test.md`](practice/W1-05-api-test.md) | W1-05 接口验证记录 |

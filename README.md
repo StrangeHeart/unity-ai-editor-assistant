@@ -240,7 +240,8 @@ Console 同步打印 `[AI 助手] 请求用量：…；已追加到请求日志 
 | | 项目叙事 README、截图与架构图（W6-03） | ✅ |
 | | 发布一篇技术文章（W6-04，掘金：[链接](https://juejin.cn/post/7725440102507905051)） | ✅ |
 | | GitHub Release v1.0 与发布材料（W6-05；[GitHub Release](https://github.com/StrangeHeart/unity-ai-editor-assistant/releases/tag/v1.0) · [Release Notes](docs/release/v1.0.md)，demo 视频按需补录） | ✅ 2027-01-01 |
-| 第 7 周（加分作品） | AI NPC 对话 Demo | 计划中 |
+| | 第 6 周复盘与发布数据、第 7 周决定（W6-06；[week6.md](docs/weekly/week6.md)） | ✅ 2027-01-01 |
+| 第 7 周（加分作品） | AI NPC 对话 Demo（2027-01-01 确认按原计划进行；作品集页 + STAR 面试话术） | 计划中 |
 | v1.x | 更多编辑器工具与参数类型；工具开关 / 风险分级（只读 / 需确认）；场景快照与一键回滚；用量按天 / 按项目汇总与预算告警；可配置的模型单价表 | 计划中 |
 
 ## 项目文档导航
@@ -249,13 +250,13 @@ Console 同步打印 `[AI 助手] 请求用量：…；已追加到请求日志 
 |---|---|
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | 从建项到当前的改动时间线、调用流程、每个脚本的职责与维护约定（改代码前先看） |
 | [`docs/practice/`](docs/practice/) | 每个任务的实现记录与实测数据（评测、试跑、踩坑） |
-| [`docs/weekly/`](docs/weekly/) | 第 1 ~ 5 周周复盘 |
+| [`docs/weekly/`](docs/weekly/) | 第 1 ~ 6 周周复盘（[week6.md](docs/weekly/week6.md) 含第 6 周发布数据与第 7 周决定） |
 | [`docs/demo/README.md`](docs/demo/README.md) | demo v1 旁白 / 分镜 / 录制清单（视频 12-31 决定暂时跳过，W6-05 复核仍不录，需要时按清单补录） |
 | [`docs/images/`](docs/images/) | README 截图与截图说明（[`docs/images/README.md`](docs/images/README.md)） |
 | [`docs/articles/`](docs/articles/) | W6-04 技术文章：源稿 [`w6-04-technical-article.md`](docs/articles/w6-04-technical-article.md)（掘金：[链接](https://juejin.cn/post/7725440102507905051)）与发布指南 [`w6-04-publish-guide.md`](docs/articles/w6-04-publish-guide.md) |
 | [`docs/release/v1.0.md`](docs/release/v1.0.md) | v1.0 Release Notes 源稿（同步用于 GitHub Release 正文） |
 | [`tools.json`](tools.json) | 4 个编辑器工具的 JSON Schema 导出（与 `EditorToolDefinitions` 逐字符比对） |
-| [`AGENTS.md`](AGENTS.md) | 项目约定 v1.5：环境、命名、红线、验收、已知坑、评测基线 |
+| [`AGENTS.md`](AGENTS.md) | 项目约定 v1.6：环境、命名、红线、验收、已知坑、评测基线 |
 
 ## 目录结构
 
@@ -298,6 +299,6 @@ README.md            本文件
 | 第 3 周 | 流式输出 + 上下文打包（116 测试） | ✅ 6/6 | [`week3.md`](docs/weekly/week3.md) |
 | 第 4 周 | 代码审查（280 测试） | ✅ 6/6 | [`week4.md`](docs/weekly/week4.md) |
 | 第 5 周 | 生成 Editor 脚本 + Tool Calling（489 测试） | ✅ 6/6 | [`week5.md`](docs/weekly/week5.md) |
-| 第 6 周 | 作品化：设置页 / 用量与成本 / README / 技术文章 / Release（556 测试） | 🔄 进行中 5/6 | 收尾后补 `week6.md` |
+| 第 6 周 | 作品化：设置页 / 用量与成本 / README / 技术文章 / Release（556 测试） | ✅ 6/6 | [`week6.md`](docs/weekly/week6.md) |
 
 各任务的实现细节与踩坑记录在 [`docs/practice/`](docs/practice/)，架构与调用流程见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)。
